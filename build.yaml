@@ -1,0 +1,22 @@
+---
+name: "jellys-sync"
+guid: "81ce1ec2-dc5a-477d-87d4-62a87131de3f"
+# Mirrors <AssemblyVersion> in the .csproj. Each release goes up by 0.1.
+version: "1.1.0.0"
+targetAbi: "12.4.0.0"
+framework: "net10.0"
+overview: "Link Jellyfin servers with friends: shared libraries and user accounts"
+description: >
+  Pair your Jellyfin with friends' servers. Each side chooses which libraries and users to share.
+  Friends' titles appear in two libraries on your server, playable through your server (proxy)
+  or straight from theirs (direct). Shared users sign in with their home server's password.
+category: "General"
+owner: "jellys-sync"
+artifacts:
+  - "Jellyfin.Plugin.JellysSync.dll"
+changelog: >
+  1.1: security hardening (protocol 2): replay-proof signatures bound to the recipient, pairing window,
+  per-title link keys and 12-hour Direct links, private key moved out of the plugin settings,
+  locked-down imported users, sign-in rate limits, input validation and size limits.
+  Both linked servers need 1.1.
+  1.0: first release.

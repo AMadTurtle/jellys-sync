@@ -1,0 +1,377 @@
+using Jellyfin.Plugin.JellysSync.Models;
+using Jellyfin.Plugin.JellysSync.ScheduledTasks;
+using Jellyfin.Plugin.JellysSync.Services;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Net;
+using MediaBrowser.Model.Tasks;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.JellysSync.Api;
+
+/// <summary>
+/// Endpoints other jellys-sync servers call. Anonymous at the Jellyfin level: every call except
+/// Identity is checked against the caller's public key (request signature or signed stream link),
+/// and repeated failures from one address are refused for a while.
+/// </summary>
+[ApiController]
+[AllowAnonymous]
+[Route("JellysSync")]
+public class PeerController : ControllerBase
+{
+    /// <summary>Most link requests that may wait for an answer at once.</summary>
+    private const int MaxPendingRequests = 5;
+
+    private static readonly TimeSpan FailWindow = TimeSpan.FromMinutes(15);
+
+    private readonly CatalogBuilder _catalog;
+    private readonly UserSync _users;
+    private readonly RemoteLibraryWriter _writer;
+    private readonly ITaskManager _tasks;
+    private readonly ILogger<PeerController> _logger;
+
+    public PeerController(CatalogBuilder catalog, UserSync users, RemoteLibraryWriter writer, ITaskManager tasks, ILogger<PeerController> logger)
+    {
+        _catalog = catalog;
+        _users = users;
+        _writer = writer;
+        _tasks = tasks;
+        _logger = logger;
+    }
+
+    private string Ip => $"{HttpContext.Connection.RemoteIpAddress}";
+
+    /// <summary>Who this server is. Public: it holds nothing secret.</summary>
+    [HttpGet("Identity")]
+    public IActionResult Identity()
+    {
+        _logger.LogDebug("Identity requested by {Ip}", Ip);
+        return Responses.Json(Plugin.Instance!.PublicIdentity());
+    }
+
+    /// <summary>
+    /// A server asks to link with us. Only accepted while our admin has pairing open, or when we asked
+    /// them first. Signed with the key it sends, proving it holds that key.
+    /// </summary>
+    [HttpPost("Pair")]
+    public async Task<IActionResult> Pair(CancellationToken ct)
+    {
+        if (Limited("pair", 10, TimeSpan.FromHours(1)) is { } limited)
+        {
+            return limited;
+        }
+
+        var body = await Responses.ReadBodyAsync(Request, ct).ConfigureAwait(false);
+        var them = Responses.Parse<ServerIdentity>(body);
+        var theirId = Signing.NormalizeId(them?.Id);
+        if (them is null || theirId is null || !Signing.IsValidPublicKey(them.PublicKey))
+        {
+            return Refuse("pair", 400, "Missing or invalid identity.");
+        }
+
+        if (them.Protocol < Signing.ProtocolVersion)
+        {
+            return Refuse("pair", 426, "Update jellys-sync to 1.1 or later; this server only accepts the newer protocol.");
+        }
+
+        if (Signing.NormalizeId(Request.Headers[Signing.ServerHeader].ToString()) != theirId)
+        {
+            return Refuse("pair", 400, "Server header doesn't match the identity.");
+        }
+
+        var plugin = Plugin.Instance!;
+        var me = plugin.PublicIdentity();
+        if (theirId == me.Id)
+        {
+            return Refuse("pair", 400, "That's this server.");
+        }
+
+        var error = Signing.VerifyRequest(Request, body, them.PublicKey, me.Id);
+        if (error is not null)
+        {
+            return Refuse("pair", 401, error);
+        }
+
+        var cfg = plugin.Snapshot();
+        var url = PeerClient.NormalizeUrl(them.Url, cfg.AllowHttpPeers);
+        if (url is null)
+        {
+            return Refuse("pair", 400, "Your public URL is missing or not HTTPS. Set it in your jellys-sync settings first.");
+        }
+
+        var name = Signing.Clean(them.Name, 64);
+        var fingerprint = Signing.Fingerprint(them.PublicKey);
+        var existing = cfg.Peers.FirstOrDefault(p => p.Id == theirId);
+        var weAskedThem = existing?.State == PeerState.PendingOutgoing && existing.PublicKey == them.PublicKey;
+
+        if (existing?.State == PeerState.Blocked)
+        {
+            _logger.LogInformation("Link request from blocked server {Name} ({Ip}) refused", name, Ip);
+            return Responses.Error(403, "This server has blocked you.");
+        }
+
+        if (!weAskedThem && !plugin.PairingOpen)
+        {
+            _logger.LogInformation("Link request from {Name} at {Url} ({Ip}, fingerprint {Fingerprint}) refused: pairing is closed. Open it on the jellys-sync page to accept requests", name, url, Ip, fingerprint);
+            return Refuse("pair", 403, "This server isn't accepting link requests right now. Ask its admin to open pairing for a few minutes, then try again.");
+        }
+
+        if (existing is null && cfg.Peers.Count(p => p.State == PeerState.PendingIncoming) >= MaxPendingRequests)
+        {
+            _logger.LogWarning("Link request from {Name} ({Ip}) refused: {Max} requests already waiting", name, Ip, MaxPendingRequests);
+            return Responses.Error(429, "Too many link requests are waiting. Try again later.");
+        }
+
+        if (existing is not null && existing.PublicKey != them.PublicKey && existing.State == PeerState.Accepted)
+        {
+            _logger.LogWarning("Linked server {Name} ({Id}) presented a different key ({Fingerprint}) from {Ip}. Refused; remove and re-link it if that's expected", name, theirId, fingerprint, Ip);
+            return Responses.Error(409, "Your key changed. Ask the other admin to remove you and link again.");
+        }
+
+        var state = plugin.Change(c =>
+        {
+            var p = c.Peers.FirstOrDefault(x => x.Id == theirId);
+            if (p is null)
+            {
+                p = new PeerServer { Id = theirId, State = PeerState.PendingIncoming };
+                c.Peers.Add(p);
+                _logger.LogInformation("Link request from {Name} at {Url} ({Ip}, fingerprint {Fingerprint}). Check the fingerprint with them, then accept it on the jellys-sync page", name, url, Ip, fingerprint);
+            }
+            else if (p.State == PeerState.PendingOutgoing && weAskedThem)
+            {
+                p.State = PeerState.Accepted;
+                _logger.LogInformation("{Name} sent a link request while ours was pending: link complete", name);
+            }
+
+            p.Name = name;
+            p.Url = url;
+            p.PublicKey = them.PublicKey;
+            p.Fingerprint = fingerprint;
+            return p.State;
+        });
+
+        Guard.Reset("pair:" + Ip);
+        if (state == PeerState.Accepted)
+        {
+            _tasks.QueueScheduledTask<SyncPeersTask>();
+        }
+
+        return Responses.Json(new PairResponse { Identity = me, Accepted = state == PeerState.Accepted });
+    }
+
+    /// <summary>A server we asked has accepted.</summary>
+    [HttpPost("Pair/Accept")]
+    public async Task<IActionResult> Accept(CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(null, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        if (peer!.State == PeerState.PendingOutgoing)
+        {
+            Plugin.Instance!.ChangePeer(peer.Id, p => p.State = PeerState.Accepted);
+            _logger.LogInformation("{Name} accepted our link request", peer.Name);
+            _tasks.QueueScheduledTask<SyncPeersTask>();
+        }
+
+        return Responses.Json(new { ok = true });
+    }
+
+    /// <summary>A linked server removed us.</summary>
+    [HttpPost("Pair/Remove")]
+    public async Task<IActionResult> Remove(CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(null, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        _logger.LogInformation("{Name} removed the link with us; removing theirs here too", peer!.Name);
+        Plugin.Instance!.Change(c =>
+        {
+            c.Peers.RemoveAll(p => p.Id == peer.Id);
+            foreach (var m in c.ImportedUsers.Where(m => m.PeerId == peer.Id))
+            {
+                m.Active = false;
+            }
+        });
+        _writer.RemovePeer(peer.Id);
+        _tasks.QueueScheduledTask<SyncPeersTask>();
+        return Responses.Json(new { ok = true });
+    }
+
+    /// <summary>What we share with the caller.</summary>
+    [HttpGet("Catalog")]
+    public async Task<IActionResult> Catalog(CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(PeerState.Accepted, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        var items = _catalog.Build(peer!);
+        _logger.LogDebug("Sent catalog of {Count} items to {Peer}", items.Count, peer!.Name);
+        return Responses.Json(new CatalogResponse { ServerId = Plugin.Instance!.Snapshot().ServerId, Items = items });
+    }
+
+    /// <summary>The users we share with the caller (names and ids only; never administrators).</summary>
+    [HttpGet("Users")]
+    public async Task<IActionResult> Users(CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(PeerState.Accepted, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        return Responses.Json(new UsersResponse { Users = _users.SharedWith(peer!) });
+    }
+
+    /// <summary>Poster of a shared movie or series.</summary>
+    [HttpGet("Image/{itemId}")]
+    public async Task<IActionResult> Image(string itemId, CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(PeerState.Accepted, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        var item = _catalog.FindShared(peer!, itemId);
+        var info = item?.GetImageInfo(ImageType.Primary, 0);
+        if (info is null || !info.IsLocalFile || !System.IO.File.Exists(info.Path))
+        {
+            _logger.LogDebug("Image {ItemId} for {Peer}: none available", itemId, peer!.Name);
+            return Responses.Error(404, "No image.");
+        }
+
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+        return PhysicalFile(info.Path, MimeTypes.GetMimeType(info.Path) ?? "image/jpeg");
+    }
+
+    /// <summary>The video file itself, for a signed stream link. Supports range requests (seeking).</summary>
+    [HttpGet("Stream/{itemId}")]
+    [HttpHead("Stream/{itemId}")]
+    public IActionResult Stream(string itemId, [FromQuery] string? p, [FromQuery] long e, [FromQuery] string? s)
+    {
+        if (Limited("stream", 30, FailWindow) is { } limited)
+        {
+            return limited;
+        }
+
+        var range = Request.Headers.Range.ToString();
+        _logger.LogDebug("{Method} stream {ItemId} from {Ip}: issued by {Peer}, expires {Expires}, range '{Range}'", Request.Method, itemId, Ip, p, e, Signing.Clean(range, 100));
+
+        var peer = Plugin.Instance!.GetPeer(p);
+        if (peer is null || peer.State != PeerState.Accepted)
+        {
+            return Refuse("stream", 403, "Not linked.");
+        }
+
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (e < now || e > now + (long)PeerClient.StreamLinkLifetime.TotalSeconds + Signing.MaxSkewSeconds)
+        {
+            _logger.LogInformation("Stream {ItemId} for {Peer} refused: link expired or too long-lived (expires {Expires}, now {Now})", itemId, peer.Name, e, now);
+            return Responses.Error(403, "Link expired.");
+        }
+
+        if (!Guid.TryParse(itemId, out var id) || string.IsNullOrEmpty(s) || s.Length > 200)
+        {
+            return Refuse("stream", 400, "Bad link.");
+        }
+
+        byte[] sig;
+        try
+        {
+            sig = Signing.FromBase64Url(s);
+        }
+        catch (FormatException)
+        {
+            return Refuse("stream", 400, "Bad link signature.");
+        }
+
+        var myId = Plugin.Instance.Snapshot().ServerId;
+        if (!Signing.Verify(peer.PublicKey, Signing.StreamTokenData(peer.Id, myId, id, e), sig))
+        {
+            return Refuse("stream", 403, "Bad link signature.");
+        }
+
+        var item = _catalog.FindShared(peer, itemId);
+        if (item is null || item is Series || string.IsNullOrEmpty(item.Path) || !System.IO.File.Exists(item.Path))
+        {
+            _logger.LogInformation("Stream {ItemId} for {Peer}: not shared, or the file is missing", itemId, peer.Name);
+            return Responses.Error(404, "Not shared or file missing.");
+        }
+
+        _logger.LogDebug("Streaming {Path} to {Peer} ({Ip}), range '{Range}'", item.Path, peer.Name, Ip, Signing.Clean(range, 100));
+        Response.Headers["Cache-Control"] = "private, no-store";
+        return PhysicalFile(item.Path, MimeTypes.GetMimeType(item.Path) ?? "application/octet-stream", enableRangeProcessing: true);
+    }
+
+    /// <summary>Checks the caller's signature against the key we stored when linking.</summary>
+    private async Task<(PeerServer? Peer, IActionResult? Fail)> AuthenticateAsync(PeerState? required, CancellationToken ct)
+    {
+        if (Limited("auth", 30, FailWindow) is { } limited)
+        {
+            return (null, limited);
+        }
+
+        var body = await Responses.ReadBodyAsync(Request, ct).ConfigureAwait(false);
+        var id = Request.Headers[Signing.ServerHeader].ToString();
+        var plugin = Plugin.Instance!;
+        var peer = plugin.GetPeer(id);
+        var what = $"{Request.Method} {Request.Path}";
+        if (peer is null)
+        {
+            return (null, Refuse("auth", 401, "Unknown server. Link first.", what));
+        }
+
+        if (peer.State == PeerState.Blocked)
+        {
+            return (null, Refuse("auth", 403, "Blocked.", what));
+        }
+
+        var error = Signing.VerifyRequest(Request, body, peer.PublicKey, plugin.Snapshot().ServerId);
+        if (error is not null)
+        {
+            return (null, Refuse("auth", 401, error, $"{what} from {peer.Name}"));
+        }
+
+        if (required is not null && peer.State != required)
+        {
+            _logger.LogDebug("{What} from {Name} refused: link is {State}, needs {Required}", what, peer.Name, peer.State, required);
+            return (null, Responses.Error(403, peer.State == PeerState.PendingIncoming
+                ? "Your link request hasn't been accepted yet."
+                : $"Link not active ({peer.State})."));
+        }
+
+        _logger.LogDebug("{What} from {Name} ({Ip}): signature OK", what, peer.Name, Ip);
+        return (peer, null);
+    }
+
+    /// <summary>Records a failure for this address and answers with the reason.</summary>
+    private ContentResult Refuse(string bucket, int status, string reason, string? what = null)
+    {
+        Guard.Fail($"{bucket}:{Ip}", bucket == "pair" ? TimeSpan.FromHours(1) : FailWindow);
+        _logger.LogInformation("{What} from {Ip} refused ({Status}): {Reason}", what ?? $"{Request.Method} {Request.Path}", Ip, status, reason);
+        return Responses.Error(status, reason);
+    }
+
+    private ContentResult? Limited(string bucket, int max, TimeSpan window)
+    {
+        if (!Guard.IsLimited($"{bucket}:{Ip}", max, window))
+        {
+            return null;
+        }
+
+        _logger.LogWarning("{Method} {Path} from {Ip} refused: too many failures recently ({Bucket})", Request.Method, Request.Path, Ip, bucket);
+        Response.Headers["Retry-After"] = ((int)window.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Responses.Error(429, "Too many failed attempts. Try again later.");
+    }
+}

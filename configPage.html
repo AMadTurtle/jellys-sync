@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>jellys-sync</title>
+</head>
+<body>
+<div id="JellysSyncPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+<div data-role="content">
+<div class="content-primary">
+<style>
+    #JellysSyncPage .js-card { border: 1px solid rgba(128,128,128,.35); border-radius: 8px; padding: 1em 1.2em; margin: 1em 0; }
+    #JellysSyncPage .js-head { display: flex; flex-wrap: wrap; gap: .6em; align-items: baseline; }
+    #JellysSyncPage .js-name { font-size: 1.2em; font-weight: 600; }
+    #JellysSyncPage .js-pill { font-size: .8em; padding: .15em .6em; border-radius: 1em; background: rgba(128,128,128,.25); }
+    #JellysSyncPage .js-Accepted { background: rgba(60,170,90,.35); }
+    #JellysSyncPage .js-PendingIncoming { background: rgba(230,160,30,.45); }
+    #JellysSyncPage .js-Blocked { background: rgba(210,60,60,.4); }
+    #JellysSyncPage .js-sub { opacity: .75; font-size: .9em; margin: .3em 0 .8em; word-break: break-all; }
+    #JellysSyncPage code { font-size: 1.05em; letter-spacing: .03em; }
+    #JellysSyncPage .js-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(16em, 1fr)); gap: 1em; }
+    #JellysSyncPage .js-cols h4 { margin: .2em 0 .4em; }
+    #JellysSyncPage .js-check { display: block; margin: .25em 0; }
+    #JellysSyncPage .js-check input { margin-right: .5em; }
+    #JellysSyncPage select { padding: .35em; margin-top: .3em; }
+    #JellysSyncPage .js-actions { display: flex; flex-wrap: wrap; gap: .5em; margin-top: 1em; }
+    #JellysSyncPage .js-actions button { padding: .5em 1.1em; border-radius: 4px; border: 0; cursor: pointer; }
+    #JellysSyncPage .js-primary { background: #00a4dc; color: #fff; }
+    #JellysSyncPage .js-plain { background: rgba(128,128,128,.3); color: inherit; }
+    #JellysSyncPage .js-danger { background: rgba(210,60,60,.75); color: #fff; }
+    #JellysSyncPage .js-error { color: #ff7a7a; }
+    #JellysSyncPage .js-note { opacity: .8; font-size: .9em; }
+</style>
+
+<h2 class="sectionTitle">jellys-sync</h2>
+<p>Link this Jellyfin with friends' servers. Each side picks which libraries and users to share. Shared titles show up in
+    <em>Movies from linked servers</em> and <em>Shows from linked servers</em>, and shared users can sign in here with their home server's password.</p>
+
+<div class="verticalSection">
+    <h3 class="sectionTitle">This server</h3>
+    <p>Fingerprint: <code id="jsFingerprint">…</code><br>
+        <span class="js-note">Read this to your friend so they can check it before accepting your link.</span></p>
+
+    <div class="inputContainer">
+        <input is="emby-input" type="text" id="jsServerName" label="Name your friends see">
+    </div>
+    <div class="inputContainer">
+        <input is="emby-input" type="url" id="jsPublicUrl" label="Public URL" placeholder="https://jellyfin.example.com">
+        <div class="fieldDescription">The HTTPS address your friends' servers use to reach this one. Required before linking.</div>
+    </div>
+    <div class="inputContainer">
+        <input is="emby-input" type="url" id="jsProxyBase" label="Proxy address (optional)" placeholder="Same as the public URL">
+        <div class="fieldDescription">Proxy mode writes links to this address. Your apps and this server must both reach it. Leave empty to use the public URL.</div>
+    </div>
+    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsSkipOwned"><span>Hide friends' titles I already have</span></label>
+    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsCreateLibs"><span>Create the two "linked servers" libraries automatically</span></label>
+    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsLockUsers"><span>Keep imported users locked down (re-applied at every sync)</span></label>
+    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsAllowHttp"><span>Allow servers without HTTPS (testing only: passwords and titles travel unencrypted)</span></label>
+    <button is="emby-button" type="button" id="jsSaveSettings" class="raised button-submit block"><span>Save</span></button>
+</div>
+
+<div class="verticalSection">
+    <h3 class="sectionTitle">Pairing</h3>
+    <p id="jsPairingStatus">…</p>
+    <div class="js-actions">
+        <button type="button" id="jsOpenPairing" class="js-primary">Accept link requests for 10 minutes</button>
+        <button type="button" id="jsClosePairing" class="js-plain">Close pairing</button>
+    </div>
+    <p class="js-note">Pairing is closed by default, so strangers can't send link requests. Open it just before a friend sends theirs.
+        You don't need to open it to answer a request you sent.</p>
+</div>
+
+<div class="verticalSection">
+    <h3 class="sectionTitle">Link a server</h3>
+    <div class="inputContainer">
+        <input is="emby-input" type="url" id="jsAddUrl" label="Friend's server address" placeholder="https://jellyfin.friend.net">
+        <div class="fieldDescription">Sends a link request. Your friend accepts it on their jellys-sync page after checking your fingerprint.
+            If they already sent you one, this completes the link.</div>
+    </div>
+    <button is="emby-button" type="button" id="jsAdd" class="raised button-submit block"><span>Send link request</span></button>
+</div>
+
+<div class="verticalSection">
+    <h3 class="sectionTitle">Linked servers</h3>
+    <div class="js-actions">
+        <button type="button" id="jsSync" class="js-primary">Sync now</button>
+        <button type="button" id="jsRefresh" class="js-plain">Refresh</button>
+    </div>
+    <div id="jsPeers"></div>
+    <div class="js-actions">
+        <button type="button" id="jsRotate" class="js-danger">Rotate link keys</button>
+    </div>
+    <p class="js-note">Every link to a friend's title carries its own key. Rotating replaces them all, for example if
+        a link leaked or a user you removed may have saved some. Linked titles pause until the sync that starts finishes.</p>
+    <p class="js-note">Friends' titles are written to <code id="jsRoot"></code>. The full log is in Dashboard → Logs
+        (set <code>Jellyfin.Plugin.JellysSync</code> to Debug for every step).</p>
+</div>
+
+<script type="text/javascript">
+(function () {
+    const page = document.querySelector('#JellysSyncPage');
+    const q = (sel) => page.querySelector(sel);
+    let state = null;
+
+    const STATE_TEXT = {
+        PendingOutgoing: 'Waiting for them to accept',
+        PendingIncoming: 'Wants to link with you',
+        Accepted: 'Linked',
+        Blocked: 'Blocked'
+    };
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function toast(msg) {
+        if (window.Dashboard && Dashboard.alert) { Dashboard.alert(msg); } else { alert(msg); }
+    }
+
+    async function call(method, path, body) {
+        console.debug('[jellys-sync]', method, path, body);
+        try {
+            const result = await ApiClient.ajax({
+                type: method,
+                url: ApiClient.getUrl('JellysSync/Admin/' + path),
+                data: body === undefined ? undefined : JSON.stringify(body),
+                contentType: 'application/json',
+                dataType: 'json'
+            });
+            console.debug('[jellys-sync] ->', result);
+            return result;
+        } catch (err) {
+            let msg = 'Request failed';
+            try {
+                const j = await err.json();
+                msg = j.error || msg;
+            } catch (e) {
+                if (err && err.status) { msg += ' (' + err.status + ')'; }
+            }
+            console.warn('[jellys-sync] error', method, path, msg, err);
+            throw new Error(msg);
+        }
+    }
+
+    async function busy(fn) {
+        Dashboard.showLoadingMsg();
+        try { return await fn(); }
+        catch (e) { toast(e.message); }
+        finally { Dashboard.hideLoadingMsg(); }
+    }
+
+    function when(iso) {
+        if (!iso) { return 'never'; }
+        const d = new Date(iso.endsWith('Z') ? iso : iso + 'Z');
+        return d.toLocaleString();
+    }
+
+    function checks(cls, items, selected) {
+        if (!items.length) { return '<div class="js-note">None</div>'; }
+        const set = new Set((selected || []).map(s => s.toLowerCase()));
+        return items.map(i =>
+            '<label class="js-check"><input type="checkbox" class="' + cls + '" value="' + esc(i.id) + '"' +
+            (set.has(String(i.id).toLowerCase()) ? ' checked' : '') + '>' + esc(i.name) + '</label>').join('');
+    }
+
+    function peerCard(p) {
+        const imported = state.importedUsers.filter(u => u.peerId === p.id);
+        let html = '<div class="js-card" data-id="' + esc(p.id) + '">' +
+            '<div class="js-head"><span class="js-name">' + esc(p.name) + '</span>' +
+            '<span class="js-pill js-' + esc(p.state) + '">' + esc(STATE_TEXT[p.state] || p.state) + '</span></div>' +
+            '<div class="js-sub">' + esc(p.url) + ' · fingerprint <code>' + esc(p.fingerprint) + '</code></div>';
+
+        if (p.state === 'PendingIncoming') {
+            html += '<p>Before accepting, ask your friend to read you their fingerprint and check it matches the one above. ' +
+                'Accepting also checks that the server at ' + esc(p.url) + ' really holds this key.</p>' +
+                '<div class="js-actions"><button type="button" class="js-primary" data-action="accept">Accept</button>' +
+                '<button type="button" class="js-danger" data-action="block">Block</button></div>';
+        } else if (p.state === 'Blocked') {
+            html += '<div class="js-actions"><button type="button" class="js-plain" data-action="remove">Unblock (remove from list)</button></div>';
+        } else {
+            html += '<div class="js-cols">' +
+                '<div><h4>Libraries you share with them</h4>' + checks('js-lib', state.libraries, p.sharedLibraryIds) + '</div>' +
+                '<div><h4>Users you share with them</h4>' + checks('js-user', state.users, p.sharedUserIds) +
+                '<div class="js-note">They sign in on ' + esc(p.name) + ' with their password from here. Administrators can\'t be shared.</div></div>' +
+                '<div><h4>Libraries their users can see here</h4>' + checks('js-ulib', state.allLibraries, p.importedUserLibraryIds) +
+                '<div class="js-note">Imported users can\'t download, delete, manage or control other sessions, and aren\'t shown on the login screen.</div></div>' +
+                '<div><h4>From them</h4>' +
+                '<label class="js-check"><input type="checkbox" class="js-import-lib"' + (p.importTheirLibrary ? ' checked' : '') + '>Show the titles they share</label>' +
+                '<label class="js-check"><input type="checkbox" class="js-import-users"' + (p.importTheirUsers ? ' checked' : '') + '>Create accounts for the users they share</label>' +
+                '<label>Playback<br><select class="js-mode">' +
+                '<option value="Proxy"' + (p.playbackMode === 'Proxy' ? ' selected' : '') + '>Proxy through this server</option>' +
+                '<option value="Direct"' + (p.playbackMode === 'Direct' ? ' selected' : '') + '>Direct from their server</option>' +
+                '</select></label>' +
+                '<div class="js-note">Proxy works everywhere. Direct saves your bandwidth but your apps must reach ' + esc(p.url) + '.</div>' +
+                '</div></div>' +
+                '<p class="js-note">Last sync: ' + esc(when(p.lastSyncUtc)) + ' · ' + (p.importedItems || 0) + ' titles imported' +
+                (p.skippedOwned ? ', ' + p.skippedOwned + ' you already have' : '') +
+                (imported.length ? ' · users here: ' + imported.map(u => esc(u.localName) + (u.active ? '' : ' (inactive)')).join(', ') : '') + '</p>' +
+                (p.lastError ? '<p class="js-error">' + esc(p.lastError) + '</p>' : '') +
+                '<div class="js-actions"><button type="button" class="js-primary" data-action="save">Save</button>' +
+                '<button type="button" class="js-plain" data-action="remove">Remove link</button>' +
+                '<button type="button" class="js-danger" data-action="block">Block</button></div>';
+        }
+
+        return html + '</div>';
+    }
+
+    function renderPairing() {
+        const until = state.pairingOpenUntilUtc;
+        q('#jsPairingStatus').innerHTML = until
+            ? '<strong>Open</strong> until ' + esc(when(until)) + '. New servers can send link requests now.'
+            : '<strong>Closed.</strong> New servers can\'t send link requests.';
+    }
+
+    function render() {
+        renderPairing();
+        q('#jsFingerprint').textContent = state.identity.fingerprint;
+        q('#jsServerName').value = state.settings.serverName || '';
+        q('#jsPublicUrl').value = state.settings.publicUrl || '';
+        q('#jsProxyBase').value = state.settings.proxyBaseUrl || '';
+        q('#jsSkipOwned').checked = !!state.settings.skipOwnedTitles;
+        q('#jsCreateLibs').checked = !!state.settings.createLibraries;
+        q('#jsAllowHttp').checked = !!state.settings.allowHttpPeers;
+        q('#jsLockUsers').checked = state.settings.lockImportedUsers !== false;
+        q('#jsRoot').textContent = state.libraryRoot;
+        const peers = state.peers.slice().sort((a, b) => (a.state === 'PendingIncoming' ? -1 : 0) - (b.state === 'PendingIncoming' ? -1 : 0));
+        q('#jsPeers').innerHTML = peers.length ? peers.map(peerCard).join('') : '<p class="js-note">No linked servers yet.</p>';
+    }
+
+    async function load() {
+        await busy(async () => { state = await call('GET', 'State'); render(); });
+    }
+
+    q('#jsSaveSettings').addEventListener('click', () => busy(async () => {
+        await call('POST', 'Settings', {
+            serverName: q('#jsServerName').value,
+            publicUrl: q('#jsPublicUrl').value,
+            proxyBaseUrl: q('#jsProxyBase').value,
+            skipOwnedTitles: q('#jsSkipOwned').checked,
+            createLibraries: q('#jsCreateLibs').checked,
+            allowHttpPeers: q('#jsAllowHttp').checked,
+            lockImportedUsers: q('#jsLockUsers').checked
+        });
+        toast('Saved.');
+        state = await call('GET', 'State'); render();
+    }));
+
+    q('#jsAdd').addEventListener('click', () => busy(async () => {
+        const r = await call('POST', 'Peers', { url: q('#jsAddUrl').value });
+        q('#jsAddUrl').value = '';
+        toast(r.accepted
+            ? 'Linked with ' + r.peer.name + '. Choose what to share with them below.'
+            : 'Request sent to ' + r.peer.name + '. Their fingerprint is ' + r.peer.fingerprint + '; it should match what they read you.');
+        state = await call('GET', 'State'); render();
+    }));
+
+    q('#jsOpenPairing').addEventListener('click', () => busy(async () => {
+        await call('POST', 'Pairing', { minutes: 10 });
+        state = await call('GET', 'State'); render();
+    }));
+
+    q('#jsClosePairing').addEventListener('click', () => busy(async () => {
+        await call('POST', 'Pairing', { minutes: 0 });
+        state = await call('GET', 'State'); render();
+    }));
+
+    q('#jsRotate').addEventListener('click', () => {
+        if (!confirm('Rotate link keys? Playing linked titles stops working until the sync that starts now finishes.')) { return; }
+        busy(async () => {
+            await call('POST', 'Security/RotateLinkKeys');
+            toast('Link keys rotated. A sync is rewriting the links.');
+        });
+    });
+
+    q('#jsSync').addEventListener('click', () => busy(async () => {
+        await call('POST', 'Sync');
+        toast('Sync started. Progress is under Dashboard → Scheduled Tasks.');
+    }));
+
+    q('#jsRefresh').addEventListener('click', load);
+
+    q('#jsPeers').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('button[data-action]');
+        if (!btn) { return; }
+        const card = btn.closest('.js-card');
+        const id = card.dataset.id;
+        const peer = state.peers.find(p => p.id === id);
+        const action = btn.dataset.action;
+
+        busy(async () => {
+            if (action === 'accept') {
+                const r = await call('POST', 'Peers/' + id + '/Accept');
+                toast(r.warning || ('Linked with ' + peer.name + '. Choose what to share with them.'));
+            } else if (action === 'block') {
+                if (!confirm('Block ' + peer.name + '? Their titles are removed here and they can no longer reach this server.')) { return; }
+                await call('POST', 'Peers/' + id + '/Block');
+            } else if (action === 'remove') {
+                if (!confirm('Remove the link with ' + peer.name + '? Their titles are removed here, and users imported from them can no longer sign in.')) { return; }
+                await call('DELETE', 'Peers/' + id);
+            } else if (action === 'save') {
+                const vals = (cls) => Array.from(card.querySelectorAll('.' + cls + ':checked')).map(i => i.value);
+                await call('POST', 'Peers/' + id + '/Settings', {
+                    sharedLibraryIds: vals('js-lib'),
+                    sharedUserIds: vals('js-user'),
+                    importedUserLibraryIds: vals('js-ulib'),
+                    playbackMode: card.querySelector('.js-mode').value,
+                    importTheirLibrary: card.querySelector('.js-import-lib').checked,
+                    importTheirUsers: card.querySelector('.js-import-users').checked
+                });
+                toast('Saved. A sync has started.');
+            }
+
+            state = await call('GET', 'State');
+            render();
+        });
+    });
+
+    page.addEventListener('pageshow', load);
+})();
+</script>
+</div>
+</div>
+</div>
+</body>
+</html>
