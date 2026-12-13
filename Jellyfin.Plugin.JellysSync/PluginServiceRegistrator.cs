@@ -31,5 +31,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<RemoteLibraryWriter>();
         serviceCollection.AddSingleton<LibraryEnsurer>();
         serviceCollection.AddSingleton<UserSync>();
+        serviceCollection.AddSingleton<WatchSync>();
+        serviceCollection.AddHostedService<WatchSyncService>();
     }
 }

@@ -316,11 +316,10 @@ public class AdminController : ControllerBase
             }
         });
         _logger.LogInformation("{Who} blocked {Name} ({Url}); its imported users can no longer sign in", Who, peer.Name, peer.Url);
-        if (_writer.RemovePeer(peer.Id))
-        {
-            _libraryManager.QueueLibraryScan();
-        }
+        _writer.RemovePeer(peer.Id);
 
+        // The sync drops the server's show folder from the Shows library and rescans.
+        _tasks.QueueScheduledTask<SyncPeersTask>();
         return Responses.Json(new { ok = true });
     }
 
@@ -355,11 +354,10 @@ public class AdminController : ControllerBase
             }
         });
         _logger.LogInformation("{Who} removed {Name} ({Url}). Users imported from it can no longer sign in; their accounts are kept", Who, peer.Name, peer.Url);
-        if (_writer.RemovePeer(peer.Id))
-        {
-            _libraryManager.QueueLibraryScan();
-        }
+        _writer.RemovePeer(peer.Id);
 
+        // The sync drops the server's show folder from the Shows library and rescans.
+        _tasks.QueueScheduledTask<SyncPeersTask>();
         return Responses.Json(new { ok = true });
     }
 
@@ -397,10 +395,11 @@ public class AdminController : ControllerBase
             p.PlaybackMode = mode;
             p.ImportTheirLibrary = dto.ImportTheirLibrary;
             p.ImportTheirUsers = dto.ImportTheirUsers;
+            p.SyncWatchData = dto.SyncWatchData;
         });
         _logger.LogInformation(
-            "{Who} changed settings for {Name}: sharing {Libraries} libraries and {Users} users; their users may see {UserLibraries} libraries here; playback {Mode}; import their library {ImportLib}; import their users {ImportUsers}",
-            Who, peer.Name, libraries.Count, users.Count, importedUserLibraries.Count, mode, dto.ImportTheirLibrary, dto.ImportTheirUsers);
+            "{Who} changed settings for {Name}: sharing {Libraries} libraries and {Users} users; their users may see {UserLibraries} libraries here; playback {Mode}; import their library {ImportLib}; import their users {ImportUsers}; sync watch data {Watch}",
+            Who, peer.Name, libraries.Count, users.Count, importedUserLibraries.Count, mode, dto.ImportTheirLibrary, dto.ImportTheirUsers, dto.SyncWatchData);
 
         if (!dto.ImportTheirLibrary && _writer.RemovePeer(peer.Id))
         {

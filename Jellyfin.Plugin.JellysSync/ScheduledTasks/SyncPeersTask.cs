@@ -18,15 +18,17 @@ public class SyncPeersTask : IScheduledTask
     private readonly RemoteLibraryWriter _writer;
     private readonly LibraryEnsurer _ensurer;
     private readonly UserSync _users;
+    private readonly WatchSync _watch;
     private readonly ILogger<SyncPeersTask> _logger;
 
-    public SyncPeersTask(ILibraryManager libraryManager, PeerClient client, RemoteLibraryWriter writer, LibraryEnsurer ensurer, UserSync users, ILogger<SyncPeersTask> logger)
+    public SyncPeersTask(ILibraryManager libraryManager, PeerClient client, RemoteLibraryWriter writer, LibraryEnsurer ensurer, UserSync users, WatchSync watch, ILogger<SyncPeersTask> logger)
     {
         _libraryManager = libraryManager;
         _client = client;
         _writer = writer;
         _ensurer = ensurer;
         _users = users;
+        _watch = watch;
         _logger = logger;
     }
 
@@ -44,8 +46,6 @@ public class SyncPeersTask : IScheduledTask
         var plugin = Plugin.Instance!;
         var cfg = plugin.Snapshot();
         _logger.LogInformation("Sync started: {Count} linked servers ({States})", cfg.Peers.Count, string.Join(", ", cfg.Peers.Select(p => $"{p.Name}={p.State}")));
-
-        await _ensurer.EnsureAsync().ConfigureAwait(false);
 
         OwnedIndex? owned = null;
         if (cfg.SkipOwnedTitles && cfg.Peers.Any(p => p.ImportTheirLibrary && p.State is PeerState.Accepted or PeerState.PendingOutgoing))
@@ -78,6 +78,9 @@ public class SyncPeersTask : IScheduledTask
         }
 
         changed |= _writer.RemoveOrphans(plugin.Snapshot().Peers.Where(p => p.ImportTheirLibrary && p.State == PeerState.Accepted).Select(p => p.Id));
+
+        // After writing, so every friend's show folder exists and becomes its own path in the Shows library.
+        changed |= await _ensurer.EnsureAsync().ConfigureAwait(false);
 
         if (changed)
         {
@@ -151,6 +154,16 @@ public class SyncPeersTask : IScheduledTask
         else
         {
             changed = _writer.RemovePeer(peer.Id);
+        }
+
+        if (changed)
+        {
+            _watch.InvalidateIndex();
+        }
+
+        if (peer.SyncWatchData && peer.ImportTheirUsers)
+        {
+            await _watch.SyncPeerAsync(peer, ct).ConfigureAwait(false);
         }
 
         plugin.ChangePeer(peer.Id, p =>

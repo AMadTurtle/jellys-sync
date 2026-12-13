@@ -6,17 +6,40 @@ jellys-sync pairs your Jellyfin with a friend's. Each of you chooses which **lib
   *Shows from linked servers*, with posters and metadata. Nothing is copied: playback streams from their server.
 - **Users.** The users your friend shares get accounts on your server. They sign in with their **home server's
   password**, which their home server checks at each sign-in. Passwords and password hashes are never copied or stored.
+- **Watch data.** A shared user's watched / unwatched state, resume position, play count and last-played date stay
+  in step between their home account and their account on your server. Pause an episode on one server and resume
+  it at the same spot on the other.
 - **Playback.** You pick one of two modes for each linked server:
   - **Proxy** (default): your apps stream from your server, which streams from theirs. Works with every app, anywhere.
   - **Direct**: your apps stream straight from their server, using a link that expires after 12 hours. This saves your
     server's bandwidth, but every app must be able to reach their address.
 
-## Install (Ubuntu bare metal)
+## Install from the plugin catalog (recommended, updates automatically)
 
-Both you and your friend run the installer on your own servers:
+1. In Jellyfin, open *Dashboard → Plugins → Repositories* (*Catalog → ⚙* on some versions) and add:
+   - **Name:** `jellys-sync`
+   - **URL:** `https://raw.githubusercontent.com/AMadTurtle/jellys-sync/main/manifest.json`
+2. Open the *Catalog*, choose **jellys-sync**, click **Install**, then restart Jellyfin.
+3. Open *Dashboard → Plugins → jellys-sync* and set your public URL.
+
+Jellyfin checks its repositories for plugin updates every day (*Dashboard → Scheduled Tasks → Update Plugins*) and
+installs new versions on its own. Restart Jellyfin to load an update. Your friend adds the same repository URL.
+
+Releases are built for Jellyfin 12.4 (.NET 10) and appear in the catalog of Jellyfin 12.4 and later.
+
+To get debug logs from a catalog install, add `"Jellyfin.Plugin.JellysSync": "Debug"` to `/etc/jellyfin/logging.json`
+(see *Logs* below), or run `sudo ./install-ubuntu.sh` once, which also does this.
+
+If you installed with the script before, remove that copy before installing from the catalog, so that Jellyfin
+doesn't find two copies: `sudo rm -rf /var/lib/jellyfin/plugins/jellys-sync_*`. Your settings and links are kept.
+
+## Install with the script (Ubuntu bare metal)
+
+The script builds the plugin on your server against your exact Jellyfin version. Use it for other Jellyfin versions
+or to test unreleased changes. Run it on each server:
 
 ```bash
-unzip jellyfin-plugin-jellys-sync-1.1.zip && cd jellyfin-plugin-jellys-sync
+git clone https://github.com/AMadTurtle/jellys-sync && cd jellys-sync
 sudo ./install-ubuntu.sh --public-url https://jellyfin.example.com --server-name "Alex's server"
 ```
 
@@ -34,7 +57,7 @@ Options: `--no-debug-log`, `--no-restart`, `--jellyfin-version 12.4.0`, `--unins
 safe to re-run for updates.
 
 Manual build: `dotnet publish Jellyfin.Plugin.JellysSync -c Release -o dist -p:JellyfinVersion=12.4.0 -p:JellyfinTfm=net10.0`,
-then copy `dist/Jellyfin.Plugin.JellysSync.dll` into `/var/lib/jellyfin/plugins/jellys-sync_1.1.0.0/` and restart Jellyfin.
+then copy `dist/Jellyfin.Plugin.JellysSync.dll` into `/var/lib/jellyfin/plugins/jellys-sync_1.3.0.0/` and restart Jellyfin.
 
 **Upgrading from 1.0.** Re-run the installer, and ask your friend to do the same: 1.1 servers only talk to other 1.1
 servers. Your identity and links are kept. On first start, the private key moves from the plugin settings into the
@@ -64,12 +87,14 @@ Nothing is shared until you tick it. Untick something and it disappears from the
 |---|---|
 | Identity | On first start, each server makes an ECDSA P-256 key pair. The fingerprint is a short hash of the public key. |
 | Server-to-server calls | Each call is signed. The signature covers the method, path, body, time, a one-time nonce and the receiving server's id. The other server checks it against the key it stored when you linked. It rejects replays, requests meant for another server, and clocks more than 5 minutes off. |
+| Shows library | Jellyfin treats each folder directly inside a TV library path as a series. So each friend's folder (`…/shows/<Friend [id]>`) is added as its own path of *Shows from linked servers*, and jellys-sync adds and removes these paths as friends link and unlink. |
 | Titles | Your friend's server sends a list of its shared movies and episodes (names, years, plot, TMDb/IMDb/TVDb ids, season/episode numbers). Yours writes one `.strm` file per title, plus `.nfo` metadata and posters, under `/var/lib/jellyfin/jellys-sync/{movies,shows}/<Friend [id]>/`, then scans those libraries. |
 | Already owned | Titles you already have (matched by TMDb/IMDb/TVDb id; for episodes, the series id plus season and episode number) are skipped. You can turn this off. |
 | Proxy mode | A `.strm` file holds `https://your-server/JellysSync/Proxy/<server>/<item>?k=<key for this title>`. Your server makes a fresh signed link and passes the video through, including seeking. |
 | Direct mode | A `.strm` file holds `https://your-server/JellysSync/Direct/<server>/<item>?k=<key for this title>`. Your server answers with a redirect to a newly signed link on the friend's server, valid for 12 hours. Signed links are never written to disk. |
 | Users | Only user names and ids are sent. An imported account is named like the original (`alex`), or `alex@FriendServer` if that name is taken here. It uses the *jellys-sync* sign-in provider, which checks the password with the home server's normal login API, checks that the account it signed into has the imported id, and then closes the session that check opened. |
-| Loops | Titles from linked servers are never shared onward. |
+| Watch data | For each user pair (an imported account and its home account), the server that imported the user runs a full sync at every scheduled sync: it pulls the home account's records, merges them, and pushes its own back. Within a full sync, the more recent play wins. In between, every change (playing, finishing, marking watched or unwatched) is sent to the other server within about 20 seconds. A live change is applied unless the receiving server played that title more recently. Play counts never go down. Titles match by the server that has the file, or by TMDb/IMDb/TVDb id when both servers own a copy. Only titles shared between the two servers are included, and favourites and ratings are not synced. |
+| Loops | Titles from linked servers are never shared onward. Changes written by watch sync aren't sent back. |
 
 If your friend stops sharing a user, removes the link, or you block or remove them, that user can no longer sign in
 here. The account and its watch history stay until you delete it.
@@ -87,6 +112,7 @@ What 1.1 protects against, and how:
 | Theft of the server's identity | The private key is kept in `<data>/jellys-sync-secrets/identity.json` (owner only), not in the plugin settings, which Jellyfin's API returns to admins. |
 | An imported user doing too much | Imported users are never admins and are hidden from the login screen. They can't download, delete, manage collections or subtitles, or control other sessions, and they only see the libraries you tick. This is re-applied at every sync (*Keep imported users locked down*). |
 | Password guessing through your server | 5 failed sign-ins in 15 minutes lock an imported account without contacting its home server, on top of Jellyfin's own lockout. Passwords are only sent over HTTPS. |
+| Watch history | Watch data only moves for user pairs that exist on both sides, so for users you chose to share. Only titles shared between the two servers are included, and each server checks the pairing and its own *Sync watch data* setting for every request. |
 | Sharing too much | Nothing is shared until you tick it. Administrators and disabled users can never be shared, and this is re-checked every time a friend asks. Titles from linked servers are never shared onward. |
 | A malicious or broken linked server | Ids must be well-formed and names are cleaned before they reach file names, logs or headers. Catalogs are capped at 256 MB and 200,000 titles. Posters are capped at 20 MB and must be images (no SVG). The proxy passes only video and audio content types, plus `nosniff`. |
 | Repeated failed requests from one address | Signature failures, bad stream links and bad pairing attempts are counted per address. Past the limit, that address gets 429 for a while. |
@@ -131,6 +157,8 @@ makes to the browser console, tagged `[jellys-sync]`.
 - **"uses the older, less secure protocol" / "missing signature headers".** One side still runs 1.0. Both need 1.1.
 - **"has a different key than the one that sent this request".** The request didn't come from the server at that address. Block it and ask your friend to send a new one.
 - **"Too many failed attempts".** Wait 15 minutes (60 for pairing), or restart Jellyfin to clear the counters, then fix the cause shown in the log.
+- **Shows appear as one series named after your friend, with every show as a season** (1.0 and 1.1). Update to 1.2 and run a sync. It replaces the library path `…/jellys-sync/shows` with one path per friend and rescans. If you added the shows folder by hand, add each folder *inside* it instead.
+- **Watch progress doesn't carry over.** Both servers need 1.3 with *Sync watch data* ticked for each other. The user must be shared and imported. The title must be shared, or owned by both servers with matching TMDb/IMDb/TVDb ids. On the side that imported the user, the debug log shows a `Watch sync … received … sent …` line for each user. Marking a title unwatched only carries over through the live update, so both servers must be online at the time; the scheduled sync can't tell an unwatched mark from an old state.
 - **An imported user sees no libraries.** Tick some under *Libraries their users can see here* for their server.
 - **"jellys-sync isn't installed there".** The address reached a Jellyfin without the plugin, or the path is wrong. If their Jellyfin runs under a sub-path, include it, e.g. `https://host/jellyfin`.
 - **"clock differs by …".** Run `sudo timedatectl set-ntp true` on the server that's off.
@@ -141,11 +169,23 @@ makes to the browser console, tagged `[jellys-sync]`.
 - **An imported user can't sign in.** The debug log shows the home server's answer. Common causes: the password is wrong there, that account doesn't allow remote access, or the server is unreachable.
 - **Build errors mentioning `TaskTriggerInfoType`, `Jellyfin.Database.Implementations.Entities` or `GetUsers`.** These are the spots where Jellyfin's plugin API has moved between versions. They're written for 12.x and 10.11.9+. Send me the build log and I'll adjust them.
 
+## Releasing a new version
+
+1. Raise `<AssemblyVersion>` and `<FileVersion>` in `Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj`
+   by 0.1 (e.g. `1.3.0.0` → `1.4.0.0`).
+2. Set the same `version` in `build.yaml` and add a `1.4: …` line at the top of its `changelog`.
+3. Push to `main`. The *Build and release* workflow builds the plugin, creates release `v1.4.0.0` with the zip and
+   adds it to `manifest.json`. Jellyfin servers then pick it up at their next plugin update check.
+
+If the build fails, the workflow log on the *Actions* tab shows the compiler errors, and nothing is published.
+
 ## Versions
 
 Each release goes up by 0.1. The version is set once, in `AssemblyVersion` in the `.csproj` (the installer reads it
 from there), and is mirrored in `build.yaml`.
 
+- **1.3**: watch data sync for shared users: watched state, resume position, play count and last played date. Changes are sent live, within about 20 seconds, and a full merge runs at every scheduled sync. It's set for each linked server, on by default, and both servers need 1.3.
+- **1.2**: fixes linked shows appearing as a single series per server, with every show as a season. Each server's show folder is now its own path in the Shows library. Existing libraries are fixed automatically at the next sync.
 - **1.1**: security hardening, with protocol 2, so both servers need 1.1. Changes:
   - request signatures are replay-proof and bound to the receiving server
   - link requests are only accepted while pairing is open, and the sender's address is checked before you accept
@@ -176,9 +216,15 @@ Jellyfin.Plugin.JellysSync/
   Services/LibraryEnsurer.cs       creates the two libraries
   Services/UserSync.cs             user import, home-server password check
   Services/JellysSyncAuthProvider.cs  sign-in for imported users
-  Api/PeerController.cs            /JellysSync/Identity, Pair, Catalog, Users, Image, Stream (signed)
+  Services/WatchSync.cs            watch data: title matching, merge rules, full sync, live update queue
+  Services/WatchSyncService.cs     listens for playback changes and sends them every 20 s
+  Api/PeerController.cs            /JellysSync/Identity, Pair, Catalog, Users, UserData, Image, Stream (signed)
   Api/ProxyController.cs           /JellysSync/Proxy and /JellysSync/Direct (what .strm links point at)
   Api/AdminController.cs           /JellysSync/Admin/* (administrators only)
   ScheduledTasks/SyncPeersTask.cs  Dashboard → Scheduled Tasks → jellys-sync → Sync linked servers
-install-ubuntu.sh, build.yaml
+install-ubuntu.sh                  build and install on Ubuntu, debug logging, permissions
+build.yaml                         plugin details, version, changelog (feeds the manifest)
+manifest.json                      Jellyfin plugin repository (written by the release workflow)
+.github/workflows/release.yml      build + GitHub release + manifest update when the version goes up
+.github/scripts/update_manifest.py release notes and manifest entries from build.yaml
 ```

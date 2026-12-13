@@ -2,7 +2,7 @@
 name: "jellys-sync"
 guid: "81ce1ec2-dc5a-477d-87d4-62a87131de3f"
 # Mirrors <AssemblyVersion> in the .csproj. Each release goes up by 0.1.
-version: "1.1.0.0"
+version: "1.3.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Link Jellyfin servers with friends: shared libraries and user accounts"
@@ -11,10 +11,14 @@ description: >
   Friends' titles appear in two libraries on your server, playable through your server (proxy)
   or straight from theirs (direct). Shared users sign in with their home server's password.
 category: "General"
-owner: "jellys-sync"
+owner: "AMadTurtle"
 artifacts:
   - "Jellyfin.Plugin.JellysSync.dll"
 changelog: >
+  1.3: watch data sync for paired users (watched state, resume position, play count, last played),
+  live within ~20 seconds and in full at every scheduled sync. Per linked server, on by default.
+  1.2: fixes linked shows appearing as one series per server with every show as a season.
+  Each server's show folder is now its own path in the Shows library.
   1.1: security hardening (protocol 2): replay-proof signatures bound to the recipient, pairing window,
   per-title link keys and 12-hour Direct links, private key moved out of the plugin settings,
   locked-down imported users, sign-in rate limits, input validation and size limits.

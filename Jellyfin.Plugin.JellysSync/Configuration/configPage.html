@@ -187,6 +187,7 @@
                 '<div><h4>From them</h4>' +
                 '<label class="js-check"><input type="checkbox" class="js-import-lib"' + (p.importTheirLibrary ? ' checked' : '') + '>Show the titles they share</label>' +
                 '<label class="js-check"><input type="checkbox" class="js-import-users"' + (p.importTheirUsers ? ' checked' : '') + '>Create accounts for the users they share</label>' +
+                '<label class="js-check"><input type="checkbox" class="js-watch"' + (p.syncWatchData !== false ? ' checked' : '') + '>Sync watch data (watched, resume position) for shared users</label>' +
                 '<label>Playback<br><select class="js-mode">' +
                 '<option value="Proxy"' + (p.playbackMode === 'Proxy' ? ' selected' : '') + '>Proxy through this server</option>' +
                 '<option value="Direct"' + (p.playbackMode === 'Direct' ? ' selected' : '') + '>Direct from their server</option>' +
@@ -305,7 +306,8 @@
                     importedUserLibraryIds: vals('js-ulib'),
                     playbackMode: card.querySelector('.js-mode').value,
                     importTheirLibrary: card.querySelector('.js-import-lib').checked,
-                    importTheirUsers: card.querySelector('.js-import-users').checked
+                    importTheirUsers: card.querySelector('.js-import-users').checked,
+                    syncWatchData: card.querySelector('.js-watch').checked
                 });
                 toast('Saved. A sync has started.');
             }

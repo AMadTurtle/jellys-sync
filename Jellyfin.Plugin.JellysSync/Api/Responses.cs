@@ -19,6 +19,12 @@ internal static class Responses
 
     public static ContentResult Error(int status, string message) => Json(new { error = message }, status);
 
+    /// <summary>Where a verified request body is kept, so an action can parse it after the signature check read it.</summary>
+    public const string BodyKey = "JellysSync.Body";
+
+    public static byte[] LastBody(HttpContext context)
+        => context.Items.TryGetValue(BodyKey, out var b) && b is byte[] bytes ? bytes : Array.Empty<byte>();
+
     public static async Task<byte[]> ReadBodyAsync(HttpRequest request, CancellationToken ct)
     {
         if (request.ContentLength > MaxBodyBytes)

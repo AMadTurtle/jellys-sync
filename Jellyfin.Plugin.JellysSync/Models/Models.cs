@@ -54,6 +54,9 @@ public class PeerServer
     /// <summary>Create accounts here for the users they share with us.</summary>
     public bool ImportTheirUsers { get; set; } = true;
 
+    /// <summary>Keep watched state, resume position and play count in step for user pairs with this server.</summary>
+    public bool SyncWatchData { get; set; } = true;
+
     /// <summary>Our library (collection folder) ids that they may see.</summary>
     public List<string> SharedLibraryIds { get; set; } = new();
 
@@ -224,6 +227,8 @@ public class PeerSettingsDto
     public bool ImportTheirLibrary { get; set; }
 
     public bool ImportTheirUsers { get; set; }
+
+    public bool SyncWatchData { get; set; } = true;
 }
 
 /// <summary>JSON settings used for everything jellys-sync sends and reads, so both sides agree.</summary>
@@ -234,4 +239,50 @@ public static class JsonDefaults
         Converters = { new JsonStringEnumConverter() },
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
+}
+
+/// <summary>
+/// One user's watch state for one title. The title is named by the server that has the file (Origin + ItemId),
+/// plus provider keys (e.g. "tmdb:603", or "tvdb:81189|1|3" for an episode) so a copy both servers own still matches.
+/// </summary>
+public class WatchRecord
+{
+    public string Origin { get; set; } = string.Empty;
+
+    public string ItemId { get; set; } = string.Empty;
+
+    public List<string>? Keys { get; set; }
+
+    public bool Played { get; set; }
+
+    public long PositionTicks { get; set; }
+
+    public int PlayCount { get; set; }
+
+    public DateTime? LastPlayedUtc { get; set; }
+
+    /// <summary>Live updates only: when the change happened (also covers "mark unwatched", which has no play date).</summary>
+    public DateTime? ChangedUtc { get; set; }
+}
+
+/// <summary>A user's watch records, sent or returned by /JellysSync/UserData.</summary>
+public class WatchBatch
+{
+    /// <summary>User id, on the receiving server when As is "yours", on the sending server when "mine".</summary>
+    public string User { get; set; } = string.Empty;
+
+    public string As { get; set; } = "yours";
+
+    public bool Live { get; set; }
+
+    public List<WatchRecord> Records { get; set; } = new();
+}
+
+public class WatchApplyResult
+{
+    public int Applied { get; set; }
+
+    public int Unchanged { get; set; }
+
+    public int Unmatched { get; set; }
 }

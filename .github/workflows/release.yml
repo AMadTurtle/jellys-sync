@@ -1,0 +1,99 @@
+# Builds and publishes a release whenever the version in the .csproj goes up.
+#
+# To release: raise <AssemblyVersion> in Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj (by 0.1),
+# set the same version in build.yaml and add a changelog line there, then push to main.
+# This workflow then:
+#   1. builds the plugin against the Jellyfin version in build.yaml (targetAbi)
+#   2. creates GitHub release v<version> with jellys-sync_<version>.zip
+#   3. adds the version to manifest.json, which Jellyfin reads as a plugin repository
+# Servers that added https://raw.githubusercontent.com/AMadTurtle/jellys-sync/main/manifest.json
+# see the update in their plugin catalog.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "manifest.json"
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read versions
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oP '(?<=<AssemblyVersion>)[^<]+' Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj)
+          YAML_VERSION=$(grep -oP '^version:\s*"\K[^"]+' build.yaml)
+          ABI=$(grep -oP '^targetAbi:\s*"\K[^"]+' build.yaml)
+          JF=$(echo "$ABI" | cut -d. -f1-3)
+          if [ "$VERSION" != "$YAML_VERSION" ]; then
+            echo "::error::Version mismatch: .csproj has $VERSION, build.yaml has $YAML_VERSION"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "jellyfin=$JF" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Release v$VERSION already exists; nothing to do."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up .NET
+        if: steps.v.outputs.exists == 'false'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          dotnet publish Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj \
+            -c Release -o dist \
+            -p:JellyfinVersion=${{ steps.v.outputs.jellyfin }} -p:JellyfinTfm=net10.0
+
+      - name: Package
+        if: steps.v.outputs.exists == 'false'
+        id: pkg
+        run: |
+          ZIP="jellys-sync_${{ steps.v.outputs.version }}.zip"
+          zip -j "$ZIP" dist/Jellyfin.Plugin.JellysSync.dll
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "md5=$(md5sum "$ZIP" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        if: steps.v.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install --quiet pyyaml
+          python3 .github/scripts/update_manifest.py notes "${{ steps.v.outputs.version }}" > notes.md
+          gh release create "v${{ steps.v.outputs.version }}" "${{ steps.pkg.outputs.zip }}" \
+            --title "jellys-sync ${{ steps.v.outputs.version }}" --notes-file notes.md
+
+      - name: Update manifest.json
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          python3 .github/scripts/update_manifest.py manifest \
+            "${{ steps.v.outputs.version }}" \
+            "https://github.com/${{ github.repository }}/releases/download/v${{ steps.v.outputs.version }}/${{ steps.pkg.outputs.zip }}" \
+            "${{ steps.pkg.outputs.md5 }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add manifest.json
+          git commit -m "Publish ${{ steps.v.outputs.version }} in manifest.json [skip ci]"
+          git push

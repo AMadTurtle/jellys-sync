@@ -28,14 +28,16 @@ public class PeerController : ControllerBase
 
     private readonly CatalogBuilder _catalog;
     private readonly UserSync _users;
+    private readonly WatchSync _watch;
     private readonly RemoteLibraryWriter _writer;
     private readonly ITaskManager _tasks;
     private readonly ILogger<PeerController> _logger;
 
-    public PeerController(CatalogBuilder catalog, UserSync users, RemoteLibraryWriter writer, ITaskManager tasks, ILogger<PeerController> logger)
+    public PeerController(CatalogBuilder catalog, UserSync users, WatchSync watch, RemoteLibraryWriter writer, ITaskManager tasks, ILogger<PeerController> logger)
     {
         _catalog = catalog;
         _users = users;
+        _watch = watch;
         _writer = writer;
         _tasks = tasks;
         _logger = logger;
@@ -233,6 +235,56 @@ public class PeerController : ControllerBase
         return Responses.Json(new UsersResponse { Users = _users.SharedWith(peer!) });
     }
 
+    /// <summary>
+    /// A user's watch records for titles shared with the caller. "as=yours": one of our users the caller imported.
+    /// "as=mine": the caller's user that we imported. Only works for a pairing that exists, with watch sync on here.
+    /// </summary>
+    [HttpGet("UserData")]
+    public async Task<IActionResult> GetUserData([FromQuery] string? user, [FromQuery(Name = "as")] string? kind, CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(PeerState.Accepted, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        var (localUser, refused) = WatchUser(peer!, user, kind);
+        if (refused is not null)
+        {
+            return refused;
+        }
+
+        var records = await _watch.RecordsForAsync(peer!, localUser).ConfigureAwait(false);
+        _logger.LogDebug("Sent {Count} watch records for user {User} to {Peer}", records.Count, Signing.Short(localUser.ToString("N")), peer!.Name);
+        return Responses.Json(new WatchBatch { User = user!, As = kind!, Records = records });
+    }
+
+    /// <summary>Watch records from the caller to merge into one of our users (same pairing rules as GET).</summary>
+    [HttpPost("UserData")]
+    public async Task<IActionResult> PostUserData(CancellationToken ct)
+    {
+        var (peer, fail) = await AuthenticateAsync(PeerState.Accepted, ct).ConfigureAwait(false);
+        if (fail is not null)
+        {
+            return fail;
+        }
+
+        var batch = Responses.Parse<WatchBatch>(Responses.LastBody(HttpContext));
+        if (batch is null || batch.Records.Count > WatchSync.BatchSize)
+        {
+            return Responses.Error(400, $"Send between 0 and {WatchSync.BatchSize} records per request.");
+        }
+
+        var (localUser, refused) = WatchUser(peer!, batch.User, batch.As);
+        if (refused is not null)
+        {
+            return refused;
+        }
+
+        var result = await _watch.ApplyAsync(peer!, localUser, batch.Records, batch.Live).ConfigureAwait(false);
+        return Responses.Json(result);
+    }
+
     /// <summary>Poster of a shared movie or series.</summary>
     [HttpGet("Image/{itemId}")]
     public async Task<IActionResult> Image(string itemId, CancellationToken ct)
@@ -314,6 +366,24 @@ public class PeerController : ControllerBase
         return PhysicalFile(item.Path, MimeTypes.GetMimeType(item.Path) ?? "application/octet-stream", enableRangeProcessing: true);
     }
 
+    private (Guid User, IActionResult? Refused) WatchUser(PeerServer peer, string? user, string? kind)
+    {
+        if (!peer.SyncWatchData)
+        {
+            _logger.LogDebug("Watch data request from {Peer} refused: watch sync is off for them here", peer.Name);
+            return (Guid.Empty, Responses.Error(403, "Watch sync is off on this server."));
+        }
+
+        var local = _watch.ResolveUser(peer, user, kind, _users);
+        if (local is null)
+        {
+            _logger.LogDebug("Watch data request from {Peer} for {Kind} user {User}: no such pairing", peer.Name, Signing.Clean(kind, 10), Signing.Clean(user, 40));
+            return (Guid.Empty, Responses.Error(404, "No such user pairing."));
+        }
+
+        return (local.Value, null);
+    }
+
     /// <summary>Checks the caller's signature against the key we stored when linking.</summary>
     private async Task<(PeerServer? Peer, IActionResult? Fail)> AuthenticateAsync(PeerState? required, CancellationToken ct)
     {
@@ -323,6 +393,7 @@ public class PeerController : ControllerBase
         }
 
         var body = await Responses.ReadBodyAsync(Request, ct).ConfigureAwait(false);
+        HttpContext.Items[Responses.BodyKey] = body;
         var id = Request.Headers[Signing.ServerHeader].ToString();
         var plugin = Plugin.Instance!;
         var peer = plugin.GetPeer(id);
