@@ -57,7 +57,7 @@ Options: `--no-debug-log`, `--no-restart`, `--jellyfin-version 12.4.0`, `--unins
 safe to re-run for updates.
 
 Manual build: `dotnet publish Jellyfin.Plugin.JellysSync -c Release -o dist -p:JellyfinVersion=12.4.0 -p:JellyfinTfm=net10.0`,
-then copy `dist/Jellyfin.Plugin.JellysSync.dll` into `/var/lib/jellyfin/plugins/jellys-sync_1.3.0.0/` and restart Jellyfin.
+then copy `dist/Jellyfin.Plugin.JellysSync.dll` into `/var/lib/jellyfin/plugins/jellys-sync_1.4.0.0/` and restart Jellyfin.
 
 **Upgrading from 1.0.** Re-run the installer, and ask your friend to do the same: 1.1 servers only talk to other 1.1
 servers. Your identity and links are kept. On first start, the private key moves from the plugin settings into the
@@ -96,8 +96,9 @@ Nothing is shared until you tick it. Untick something and it disappears from the
 | Watch data | For each user pair (an imported account and its home account), the server that imported the user runs a full sync at every scheduled sync: it pulls the home account's records, merges them, and pushes its own back. Within a full sync, the more recent play wins. In between, every change (playing, finishing, marking watched or unwatched) is sent to the other server within about 20 seconds. A live change is applied unless the receiving server played that title more recently. Play counts never go down. Titles match by the server that has the file, or by TMDb/IMDb/TVDb id when both servers own a copy. Only titles shared between the two servers are included, and favourites and ratings are not synced. |
 | Loops | Titles from linked servers are never shared onward. Changes written by watch sync aren't sent back. |
 
-If your friend stops sharing a user, removes the link, or you block or remove them, that user can no longer sign in
-here. The account and its watch history stay until you delete it.
+If your friend stops sharing a user, removes the link, or you block or remove them, that user's account here is
+disabled and signed out everywhere. The account and its watch history stay until you delete it, and it's re-enabled
+if they share the user again.
 
 ## Security
 
