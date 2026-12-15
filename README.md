@@ -101,21 +101,24 @@ here. The account and its watch history stay until you delete it.
 
 ## Security
 
-What 1.1 protects against, and how:
+What jellys-sync protects against, and how:
 
 | Risk | Protection |
 |---|---|
-| Someone pretending to be your friend's server | You compare fingerprints out of band. Before an Accept, the server at the request's address must prove it holds the same key. A linked server whose key changes is refused until you re-link. |
+| Someone pretending to be your friend's server | You compare fingerprints out of band. Before an Accept, the server at the request's address must prove it holds the same key. A link or pending request never changes its key: a second request with another key is refused and flagged on the server's card, and a linked server whose key changes is refused until you re-link. |
 | Strangers sending link requests | Pairing is closed unless you open it, for 1–60 minutes. At most 5 requests can wait at once. Each address gets 10 failed pairing attempts per hour. |
 | Captured or replayed requests | Signatures cover a one-time nonce and the receiving server's id, so a captured request can't be replayed or sent to another server. Redirects are never followed. |
-| Leaked playback links | No long-lived tokens are stored. Each `.strm` link has its own key, so a leaked link exposes one title only. **Rotate link keys** cancels all of them. Direct links expire after 12 hours. Each address gets 20 bad link keys per 15 minutes. |
+| Leaked playback links | No long-lived tokens are stored. Each `.strm` link has its own key, so a leaked link exposes one title only. Keys rotate every 30 days on their own, and the previous period's keys are still accepted, so any saved link dies within 60 days and playback never pauses. **Rotate link keys** cancels all of them at once. Direct links expire after 12 hours. Each address gets 20 bad link keys per 15 minutes. |
+| Your server calling internal addresses | Connections to linked servers are checked at connect time, after DNS, so a name that later points elsewhere is caught too. Loopback and link-local addresses (including cloud metadata services) are never allowed. Private networks (LAN, VPN, Tailscale) are only allowed if you tick *Allow linked servers on private networks*. |
 | Theft of the server's identity | The private key is kept in `<data>/jellys-sync-secrets/identity.json` (owner only), not in the plugin settings, which Jellyfin's API returns to admins. |
-| An imported user doing too much | Imported users are never admins and are hidden from the login screen. They can't download, delete, manage collections or subtitles, or control other sessions, and they only see the libraries you tick. This is re-applied at every sync (*Keep imported users locked down*). |
+| An imported user doing too much | Imported users are never admins and are hidden from the login screen. They can't download, delete, manage collections or subtitles, or control other sessions. They have at most 3 sessions at once and only see the libraries you tick. This is re-applied at every sync (*Keep imported users locked down*). |
+| An imported user who should no longer have access | When their home server stops sharing them, or you block or remove that server, the account is disabled and signed out everywhere (not just refused at the next sign-in). It's re-enabled if they're shared again, unless you disabled it yourself. |
 | Password guessing through your server | 5 failed sign-ins in 15 minutes lock an imported account without contacting its home server, on top of Jellyfin's own lockout. Passwords are only sent over HTTPS. |
-| Watch history | Watch data only moves for user pairs that exist on both sides, so for users you chose to share. Only titles shared between the two servers are included, and each server checks the pairing and its own *Sync watch data* setting for every request. |
+| Watch history | Watch data only moves for user pairs that exist on both sides, so for users you chose to share. Only titles shared between the two servers are included, and each server checks the pairing and its own *Sync watch data* setting for every request. The reply to incoming records doesn't say what matched, so a server can't probe which titles you own. |
 | Sharing too much | Nothing is shared until you tick it. Administrators and disabled users can never be shared, and this is re-checked every time a friend asks. Titles from linked servers are never shared onward. |
 | A malicious or broken linked server | Ids must be well-formed and names are cleaned before they reach file names, logs or headers. Catalogs are capped at 256 MB and 200,000 titles. Posters are capped at 20 MB and must be images (no SVG). The proxy passes only video and audio content types, plus `nosniff`. |
-| Repeated failed requests from one address | Signature failures, bad stream links and bad pairing attempts are counted per address. Past the limit, that address gets 429 for a while. |
+| Repeated failed requests from one address | Signature failures, bad stream links and bad pairing attempts are counted per address. Past the limit, that address gets 429 for a while, but correctly signed requests and valid links still get through. Behind a reverse proxy everyone can share one address, so strangers' failures can't lock out your friend. |
+| A tampered release | The release workflow uses GitHub Actions pinned to exact commits, gives its token only the permissions it needs, and attaches a SHA-256 checksum to each release. |
 
 Trust that remains: a linked server's admin controls the users they share with you. They can reset one of those
 users' passwords and sign in here as that user, with the access you gave imported users. Choose that access to match
@@ -124,6 +127,10 @@ your users play.
 
 Hardening tips:
 - Keep the plugin's endpoints behind HTTPS (your reverse proxy).
+- Behind a reverse proxy, add the proxy's address under *Dashboard → Networking → Known proxies*. Jellyfin then sees
+  each caller's real address, so rate limits and logs are per caller instead of per proxy.
+- Protect the GitHub account that publishes the releases with two-factor authentication: every server that added this
+  repository installs what it publishes.
 - If you can, allow `/JellysSync/` from the internet only for your friends' server addresses. Your apps also need
   `/JellysSync/Proxy` and `/JellysSync/Direct`.
 - Check *Dashboard → Logs* for `refused` lines. Every rejection is logged with the address and the reason.
@@ -156,6 +163,8 @@ makes to the browser console, tagged `[jellys-sync]`.
 - **"isn't accepting link requests right now".** Pairing is closed on the server you're sending to. Ask its admin to open it, then send again.
 - **"uses the older, less secure protocol" / "missing signature headers".** One side still runs 1.0. Both need 1.1.
 - **"has a different key than the one that sent this request".** The request didn't come from the server at that address. Block it and ask your friend to send a new one.
+- **"resolves to … a local or private address".** Your friend's server address points into a private network. If that's right (same LAN, VPN or Tailscale), tick *Allow linked servers on private networks*.
+- **"A different request for this server id is already pending".** Two requests claimed to be the same server. Compare fingerprints with your friend, remove the wrong entry, then have them send again.
 - **"Too many failed attempts".** Wait 15 minutes (60 for pairing), or restart Jellyfin to clear the counters, then fix the cause shown in the log.
 - **Shows appear as one series named after your friend, with every show as a season** (1.0 and 1.1). Update to 1.2 and run a sync. It replaces the library path `…/jellys-sync/shows` with one path per friend and rescans. If you added the shows folder by hand, add each folder *inside* it instead.
 - **Watch progress doesn't carry over.** Both servers need 1.3 with *Sync watch data* ticked for each other. The user must be shared and imported. The title must be shared, or owned by both servers with matching TMDb/IMDb/TVDb ids. On the side that imported the user, the debug log shows a `Watch sync … received … sent …` line for each user. Marking a title unwatched only carries over through the live update, so both servers must be online at the time; the scheduled sync can't tell an unwatched mark from an old state.
@@ -184,6 +193,18 @@ If the build fails, the workflow log on the *Actions* tab shows the compiler err
 Each release goes up by 0.1. The version is set once, in `AssemblyVersion` in the `.csproj` (the installer reads it
 from there), and is mirrored in `build.yaml`.
 
+- **1.4**: security review. Changes:
+  - removing, blocking or unsharing now disables imported accounts and signs them out
+  - correctly signed requests aren't caught by rate limits meant for strangers
+  - a pending link request can't be taken over with another key
+  - no connections to local or internal addresses unless you allow private networks
+  - link keys rotate every 30 days
+  - watch-sync replies don't reveal what you own
+  - imported users are limited to 3 sessions
+  - text from other servers can't carry markup into the settings page
+  - the plugin locks down its own folder of friends' titles
+  - the release workflow is pinned, and each release has a SHA-256 checksum
+  After updating, playback of linked titles may pause for a few minutes until the startup sync rewrites the links with the new keys.
 - **1.3**: watch data sync for shared users: watched state, resume position, play count and last played date. Changes are sent live, within about 20 seconds, and a full merge runs at every scheduled sync. It's set for each linked server, on by default, and both servers need 1.3.
 - **1.2**: fixes linked shows appearing as a single series per server, with every show as a season. Each server's show folder is now its own path in the Shows library. Existing libraries are fixed automatically at the next sync.
 - **1.1**: security hardening, with protocol 2, so both servers need 1.1. Changes:
@@ -209,6 +230,7 @@ Jellyfin.Plugin.JellysSync/
   Services/Signing.cs              keys, fingerprints, request and stream-link signatures, per-title link keys
   Services/SecretStore.cs          private key + link secret in <data>/jellys-sync-secrets (owner only)
   Services/Guard.cs                replay protection (nonces) and failure rate limits
+  Services/NetworkPolicy.cs        which addresses linked-server connections may reach
   Services/PeerClient.cs           signed calls to linked servers, direct stream links
   Services/CatalogBuilder.cs       what we share with a friend
   Services/OwnedIndex.cs           "already have it" matching

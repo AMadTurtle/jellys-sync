@@ -82,6 +82,9 @@ public class SyncPeersTask : IScheduledTask
         // After writing, so every friend's show folder exists and becomes its own path in the Shows library.
         changed |= await _ensurer.EnsureAsync().ConfigureAwait(false);
 
+        // Disable and sign out imported accounts whose home server stopped sharing them, was blocked or removed.
+        await _users.EnforceAccountStatesAsync().ConfigureAwait(false);
+
         if (changed)
         {
             _logger.LogInformation("Linked titles changed; queueing a library scan");

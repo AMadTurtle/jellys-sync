@@ -4,10 +4,11 @@
 # set the same version in build.yaml and add a changelog line there, then push to main.
 # This workflow then:
 #   1. builds the plugin against the Jellyfin version in build.yaml (targetAbi)
-#   2. creates GitHub release v<version> with jellys-sync_<version>.zip
+#   2. creates GitHub release v<version> with jellys-sync_<version>.zip and its SHA-256 checksum
 #   3. adds the version to manifest.json, which Jellyfin reads as a plugin repository
-# Servers that added https://raw.githubusercontent.com/AMadTurtle/jellys-sync/main/manifest.json
-# see the update in their plugin catalog.
+#
+# Hardening: third-party actions are pinned to full commit SHAs (a moved tag can't change what runs), the token's
+# permissions are set per job, and values reach shell commands through environment variables only.
 name: Build and release
 
 on:
@@ -18,8 +19,7 @@ on:
       - "**.md"
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: release
@@ -28,8 +28,10 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release and commit manifest.json
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Read versions
         id: v
@@ -39,13 +41,16 @@ jobs:
           VERSION=$(grep -oP '(?<=<AssemblyVersion>)[^<]+' Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj)
           YAML_VERSION=$(grep -oP '^version:\s*"\K[^"]+' build.yaml)
           ABI=$(grep -oP '^targetAbi:\s*"\K[^"]+' build.yaml)
-          JF=$(echo "$ABI" | cut -d. -f1-3)
+          if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ && "$ABI" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+            echo "::error::Versions must look like 1.4.0.0 (got '$VERSION', targetAbi '$ABI')"
+            exit 1
+          fi
           if [ "$VERSION" != "$YAML_VERSION" ]; then
             echo "::error::Version mismatch: .csproj has $VERSION, build.yaml has $YAML_VERSION"
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "jellyfin=$JF" >> "$GITHUB_OUTPUT"
+          echo "jellyfin=$(echo "$ABI" | cut -d. -f1-3)" >> "$GITHUB_OUTPUT"
           if gh release view "v$VERSION" >/dev/null 2>&1; then
             echo "Release v$VERSION already exists; nothing to do."
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -55,23 +60,28 @@ jobs:
 
       - name: Set up .NET
         if: steps.v.outputs.exists == 'false'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
 
       - name: Build
         if: steps.v.outputs.exists == 'false'
+        env:
+          JELLYFIN_VERSION: ${{ steps.v.outputs.jellyfin }}
         run: |
           dotnet publish Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj \
             -c Release -o dist \
-            -p:JellyfinVersion=${{ steps.v.outputs.jellyfin }} -p:JellyfinTfm=net10.0
+            -p:JellyfinVersion="$JELLYFIN_VERSION" -p:JellyfinTfm=net10.0
 
       - name: Package
         if: steps.v.outputs.exists == 'false'
         id: pkg
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
         run: |
-          ZIP="jellys-sync_${{ steps.v.outputs.version }}.zip"
+          ZIP="jellys-sync_${VERSION}.zip"
           zip -j "$ZIP" dist/Jellyfin.Plugin.JellysSync.dll
+          sha256sum "$ZIP" > "$ZIP.sha256"
           echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
           echo "md5=$(md5sum "$ZIP" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
@@ -79,21 +89,25 @@ jobs:
         if: steps.v.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+          ZIP: ${{ steps.pkg.outputs.zip }}
         run: |
-          pip install --quiet pyyaml
-          python3 .github/scripts/update_manifest.py notes "${{ steps.v.outputs.version }}" > notes.md
-          gh release create "v${{ steps.v.outputs.version }}" "${{ steps.pkg.outputs.zip }}" \
-            --title "jellys-sync ${{ steps.v.outputs.version }}" --notes-file notes.md
+          pip install --quiet pyyaml==6.0.2
+          python3 .github/scripts/update_manifest.py notes "$VERSION" > notes.md
+          gh release create "v$VERSION" "$ZIP" "$ZIP.sha256" --title "jellys-sync $VERSION" --notes-file notes.md
 
       - name: Update manifest.json
         if: steps.v.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          ZIP: ${{ steps.pkg.outputs.zip }}
+          MD5: ${{ steps.pkg.outputs.md5 }}
+          REPO: ${{ github.repository }}
         run: |
-          python3 .github/scripts/update_manifest.py manifest \
-            "${{ steps.v.outputs.version }}" \
-            "https://github.com/${{ github.repository }}/releases/download/v${{ steps.v.outputs.version }}/${{ steps.pkg.outputs.zip }}" \
-            "${{ steps.pkg.outputs.md5 }}"
+          python3 .github/scripts/update_manifest.py manifest "$VERSION" \
+            "https://github.com/$REPO/releases/download/v$VERSION/$ZIP" "$MD5"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add manifest.json
-          git commit -m "Publish ${{ steps.v.outputs.version }} in manifest.json [skip ci]"
+          git commit -m "Publish $VERSION in manifest.json [skip ci]"
           git push

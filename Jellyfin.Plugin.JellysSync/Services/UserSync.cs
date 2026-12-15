@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.JellysSync.Models;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.JellysSync.Services;
@@ -22,15 +23,90 @@ public partial class UserSync
     /// <summary>Most users imported from one linked server.</summary>
     private const int MaxUsersPerPeer = 100;
 
+    /// <summary>Most simultaneous sessions for an imported account.</summary>
+    private const int MaxSessions = 3;
+
     private readonly IUserManager _userManager;
+    private readonly ISessionManager _sessionManager;
     private readonly PeerClient _client;
     private readonly ILogger<UserSync> _logger;
 
-    public UserSync(IUserManager userManager, PeerClient client, ILogger<UserSync> logger)
+    public UserSync(IUserManager userManager, ISessionManager sessionManager, PeerClient client, ILogger<UserSync> logger)
     {
         _userManager = userManager;
+        _sessionManager = sessionManager;
         _client = client;
         _logger = logger;
+    }
+
+    /// <summary>
+    /// Makes each imported account's enabled state match its link: disabled (and signed out everywhere) when its home
+    /// server no longer shares it, is blocked or removed; enabled again when it is shared again. An account an admin
+    /// disabled by hand stays disabled. Runs at the end of every sync, and blocking or removing a server starts one.
+    /// </summary>
+    public async Task EnforceAccountStatesAsync()
+    {
+        var cfg = Plugin.Instance!.Snapshot();
+        foreach (var m in cfg.ImportedUsers)
+        {
+            if (!Guid.TryParse(m.LocalUserId, out var id) || _userManager.GetUserById(id) is not { } user)
+            {
+                continue;
+            }
+
+            var peer = cfg.Peers.FirstOrDefault(p => p.Id == m.PeerId);
+            var shouldWork = m.Active && peer is { State: PeerState.Accepted };
+            var policy = _userManager.GetUserDto(user).Policy;
+            if (!shouldWork && !policy.IsDisabled)
+            {
+                policy.IsDisabled = true;
+                policy.AuthenticationProviderId = ProviderId;
+                await _userManager.UpdatePolicyAsync(id, policy).ConfigureAwait(false);
+                Plugin.Instance.Change(c =>
+                {
+                    var x = c.ImportedUsers.FirstOrDefault(u => u.LocalUserId == m.LocalUserId);
+                    if (x is not null)
+                    {
+                        x.DisabledBySync = true;
+                    }
+                });
+                await RevokeSessionsAsync(id, m.LocalName).ConfigureAwait(false);
+                _logger.LogInformation("Disabled imported account {Local} and signed it out: its home server {Peer} {Reason}", m.LocalName, peer?.Name ?? m.PeerId, peer is null ? "was removed" : peer.State == PeerState.Blocked ? "is blocked" : "no longer shares it");
+            }
+            else if (shouldWork && policy.IsDisabled && m.DisabledBySync)
+            {
+                policy.IsDisabled = false;
+                policy.AuthenticationProviderId = ProviderId;
+                await _userManager.UpdatePolicyAsync(id, policy).ConfigureAwait(false);
+                Plugin.Instance.Change(c =>
+                {
+                    var x = c.ImportedUsers.FirstOrDefault(u => u.LocalUserId == m.LocalUserId);
+                    if (x is not null)
+                    {
+                        x.DisabledBySync = false;
+                    }
+                });
+                _logger.LogInformation("Re-enabled imported account {Local}: {Peer} shares it again", m.LocalName, peer!.Name);
+            }
+        }
+    }
+
+    /// <summary>Ends every session of an account. Called by name so a changed signature between Jellyfin versions can't break the build.</summary>
+    private async Task RevokeSessionsAsync(Guid userId, string name)
+    {
+        try
+        {
+            var method = _sessionManager.GetType().GetMethod("RevokeUserTokens");
+            if (method?.Invoke(_sessionManager, method.GetParameters().Length == 2 ? new object?[] { userId, null } : new object?[] { userId }) is Task t)
+            {
+                await t.ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex)
+        {
+            // The account is disabled either way, which Jellyfin checks on every request.
+            _logger.LogWarning(ex, "Couldn't end the sessions of {User}; the account is disabled, so they can't be used", name);
+        }
     }
 
     public static string ProviderId => typeof(JellysSyncAuthProvider).FullName!;
@@ -175,13 +251,14 @@ public partial class UserSync
             }
         }
 
-        // Users they stopped sharing can no longer sign in here. Their accounts (and watch history) are kept.
+        // Users they stopped sharing are disabled and signed out by EnforceAccountStatesAsync at the end of the sync.
+        // Their accounts (and watch history) are kept.
         plugin.Change(c =>
         {
             foreach (var m in c.ImportedUsers.Where(m => m.PeerId == peer.Id && m.Active && !sharedIds.Contains(m.RemoteUserId)))
             {
                 m.Active = false;
-                _logger.LogInformation("{Peer} no longer shares {Remote}; sign-in disabled for {Local}", peer.Name, m.RemoteName, m.LocalName);
+                _logger.LogInformation("{Peer} no longer shares {Remote}; {Local} will be disabled", peer.Name, m.RemoteName, m.LocalName);
             }
         });
 
@@ -205,7 +282,7 @@ public partial class UserSync
 
         var (selfId, _) = plugin.SigningKey();
         var device = plugin.Snapshot().ServerName.Replace('"', '\'');
-        var auth = "MediaBrowser Client=\"jellys-sync\", Device=\"" + device + "\", DeviceId=\"jellys-sync-" + selfId + "\", Version=\"" + plugin.Version + "\"";
+        var auth = "MediaBrowser Client=\"jellys-sync\", Device=\"" + device + "\", DeviceId=\"jellys-sync-" + selfId + "\", Version=\"" + plugin.VersionText + "\"";
         var http = _client.ApiClient;
         var url = PeerClient.Combine(peer.Url, "/Users/AuthenticateByName");
         var body = JsonSerializer.Serialize(new { Username = map.RemoteName, Pw = password });
@@ -307,6 +384,7 @@ public partial class UserSync
         policy.EnableLiveTvManagement = false;
         policy.EnableCollectionManagement = false;
         policy.EnableSubtitleManagement = false;
+        policy.MaxActiveSessions = MaxSessions;
 
         // The policy also carries the sign-in method; keep it on jellys-sync.
         policy.AuthenticationProviderId = ProviderId;

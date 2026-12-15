@@ -126,10 +126,18 @@ public class PeerController : ControllerBase
             return Responses.Error(429, "Too many link requests are waiting. Try again later.");
         }
 
-        if (existing is not null && existing.PublicKey != them.PublicKey && existing.State == PeerState.Accepted)
+        // Never swap the key of a link or request we already have: that would let a stranger who knows a friend's
+        // (public) server id take over a pending request. The admin removes the entry to start over.
+        if (existing is not null && existing.PublicKey != them.PublicKey)
         {
-            _logger.LogWarning("Linked server {Name} ({Id}) presented a different key ({Fingerprint}) from {Ip}. Refused; remove and re-link it if that's expected", name, theirId, fingerprint, Ip);
-            return Responses.Error(409, "Your key changed. Ask the other admin to remove you and link again.");
+            _logger.LogWarning(
+                "Request claiming to be {Name} ({Id}) from {Ip} has key {Fingerprint}, but the {State} entry for that server has {Known}. Refused: one of them is not your friend. Compare fingerprints, then remove the wrong entry",
+                name, theirId, Ip, fingerprint, existing.State, existing.Fingerprint);
+            plugin.ChangePeer(theirId, p => p.LastError = $"Another request claiming to be this server arrived from {Ip} with a different fingerprint ({fingerprint}). Compare fingerprints with your friend before accepting anything.");
+            Guard.Fail("pair:" + Ip, TimeSpan.FromHours(1));
+            return Responses.Error(409, existing.State == PeerState.Accepted
+                ? "Your key changed. Ask the other admin to remove you and link again."
+                : "A different request for this server id is already pending. Ask the other admin to remove it, then try again.");
         }
 
         var state = plugin.Change(c =>
@@ -281,8 +289,9 @@ public class PeerController : ControllerBase
             return refused;
         }
 
-        var result = await _watch.ApplyAsync(peer!, localUser, batch.Records, batch.Live).ConfigureAwait(false);
-        return Responses.Json(result);
+        // Results are logged here but not returned: per-title answers would let the caller probe which titles we own.
+        await _watch.ApplyAsync(peer!, localUser, batch.Records, batch.Live).ConfigureAwait(false);
+        return Responses.Json(new { ok = true });
     }
 
     /// <summary>Poster of a shared movie or series.</summary>
@@ -312,10 +321,9 @@ public class PeerController : ControllerBase
     [HttpHead("Stream/{itemId}")]
     public IActionResult Stream(string itemId, [FromQuery] string? p, [FromQuery] long e, [FromQuery] string? s)
     {
-        if (Limited("stream", 30, FailWindow) is { } limited)
-        {
-            return limited;
-        }
+        // Over the limit, bad links get 429 without further detail; a valid signed link still plays.
+        var overLimit = Guard.IsLimited($"stream:{Ip}", 30, FailWindow);
+        IActionResult Bad(int status, string reason) => overLimit ? TooMany("stream") : Refuse("stream", status, reason);
 
         var range = Request.Headers.Range.ToString();
         _logger.LogDebug("{Method} stream {ItemId} from {Ip}: issued by {Peer}, expires {Expires}, range '{Range}'", Request.Method, itemId, Ip, p, e, Signing.Clean(range, 100));
@@ -323,7 +331,7 @@ public class PeerController : ControllerBase
         var peer = Plugin.Instance!.GetPeer(p);
         if (peer is null || peer.State != PeerState.Accepted)
         {
-            return Refuse("stream", 403, "Not linked.");
+            return Bad(403, "Not linked.");
         }
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -335,7 +343,7 @@ public class PeerController : ControllerBase
 
         if (!Guid.TryParse(itemId, out var id) || string.IsNullOrEmpty(s) || s.Length > 200)
         {
-            return Refuse("stream", 400, "Bad link.");
+            return Bad(400, "Bad link.");
         }
 
         byte[] sig;
@@ -345,13 +353,13 @@ public class PeerController : ControllerBase
         }
         catch (FormatException)
         {
-            return Refuse("stream", 400, "Bad link signature.");
+            return Bad(400, "Bad link signature.");
         }
 
         var myId = Plugin.Instance.Snapshot().ServerId;
         if (!Signing.Verify(peer.PublicKey, Signing.StreamTokenData(peer.Id, myId, id, e), sig))
         {
-            return Refuse("stream", 403, "Bad link signature.");
+            return Bad(403, "Bad link signature.");
         }
 
         var item = _catalog.FindShared(peer, itemId);
@@ -385,13 +393,14 @@ public class PeerController : ControllerBase
     }
 
     /// <summary>Checks the caller's signature against the key we stored when linking.</summary>
+    /// <remarks>
+    /// An address over the failure limit is refused, but a correctly signed request from a linked server is always
+    /// let through. Behind a reverse proxy every caller can share one address; strangers' failures must not lock
+    /// out your friend.
+    /// </remarks>
     private async Task<(PeerServer? Peer, IActionResult? Fail)> AuthenticateAsync(PeerState? required, CancellationToken ct)
     {
-        if (Limited("auth", 30, FailWindow) is { } limited)
-        {
-            return (null, limited);
-        }
-
+        var overLimit = Guard.IsLimited($"auth:{Ip}", 30, FailWindow);
         var body = await Responses.ReadBodyAsync(Request, ct).ConfigureAwait(false);
         HttpContext.Items[Responses.BodyKey] = body;
         var id = Request.Headers[Signing.ServerHeader].ToString();
@@ -400,18 +409,23 @@ public class PeerController : ControllerBase
         var what = $"{Request.Method} {Request.Path}";
         if (peer is null)
         {
-            return (null, Refuse("auth", 401, "Unknown server. Link first.", what));
+            return (null, overLimit ? TooMany("auth") : Refuse("auth", 401, "Unknown server. Link first.", what));
         }
 
         if (peer.State == PeerState.Blocked)
         {
-            return (null, Refuse("auth", 403, "Blocked.", what));
+            return (null, overLimit ? TooMany("auth") : Refuse("auth", 403, "Blocked.", what));
         }
 
         var error = Signing.VerifyRequest(Request, body, peer.PublicKey, plugin.Snapshot().ServerId);
         if (error is not null)
         {
-            return (null, Refuse("auth", 401, error, $"{what} from {peer.Name}"));
+            return (null, overLimit ? TooMany("auth") : Refuse("auth", 401, error, $"{what} from {peer.Name}"));
+        }
+
+        if (overLimit)
+        {
+            _logger.LogDebug("{What} from {Name}: {Ip} is over the failure limit, but the signature is valid; allowed", what, peer.Name, Ip);
         }
 
         if (required is not null && peer.State != required)
@@ -432,6 +446,13 @@ public class PeerController : ControllerBase
         Guard.Fail($"{bucket}:{Ip}", bucket == "pair" ? TimeSpan.FromHours(1) : FailWindow);
         _logger.LogInformation("{What} from {Ip} refused ({Status}): {Reason}", what ?? $"{Request.Method} {Request.Path}", Ip, status, reason);
         return Responses.Error(status, reason);
+    }
+
+    private ContentResult TooMany(string bucket)
+    {
+        _logger.LogWarning("{Method} {Path} from {Ip} refused: too many failures recently ({Bucket})", Request.Method, Request.Path, Ip, bucket);
+        Response.Headers["Retry-After"] = ((int)FailWindow.TotalSeconds).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Responses.Error(429, "Too many failed attempts. Try again later.");
     }
 
     private ContentResult? Limited(string bucket, int max, TimeSpan window)

@@ -8,8 +8,8 @@
     <RootNamespace>Jellyfin.Plugin.JellysSync</RootNamespace>
     <AssemblyName>Jellyfin.Plugin.JellysSync</AssemblyName>
     <!-- The one place the version is set. Each release goes up by 0.1. -->
-    <AssemblyVersion>1.3.0.0</AssemblyVersion>
-    <FileVersion>1.3.0.0</FileVersion>
+    <AssemblyVersion>1.4.0.0</AssemblyVersion>
+    <FileVersion>1.4.0.0</FileVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>

@@ -223,7 +223,7 @@ public class PeerClient
             // Not JSON (a proxy error page, say); keep the raw text.
         }
 
-        reason = Signing.Clean(reason, 300);
+        reason = Signing.Clean(reason, 300).Replace("<", string.Empty, StringComparison.Ordinal).Replace(">", string.Empty, StringComparison.Ordinal);
         _logger.LogDebug("{Url} answered {Status}: {Reason}", url, (int)resp.StatusCode, reason);
         throw new PeerException((int)resp.StatusCode, $"{(int)resp.StatusCode} {resp.ReasonPhrase}: {reason}");
     }

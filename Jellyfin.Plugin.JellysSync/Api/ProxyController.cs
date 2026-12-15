@@ -159,18 +159,22 @@ public class ProxyController : ControllerBase
 
     private (PeerServer? Peer, string? Item, IActionResult? Fail) Check(string peerId, string itemId, string? key, string mode)
     {
+        // An address over the limit still plays valid links (several viewers can share one address);
+        // it just gets 429 instead of another chance to guess.
         var bucket = "link:" + Ip;
-        if (Guard.IsLimited(bucket, 20, FailWindow))
+        var overLimit = Guard.IsLimited(bucket, 20, FailWindow);
+
+        var plugin = Plugin.Instance!;
+        var peer = plugin.GetPeer(peerId);
+        var item = Signing.NormalizeId(itemId);
+        var valid = peer is not null && item is not null && Signing.IsValidItemKey(plugin.Secrets.ProxySecret, peer.Id, item, key);
+        if (!valid && overLimit)
         {
             _logger.LogWarning("{Mode} request from {Ip} refused: too many bad links recently", mode, Ip);
             return (null, null, Responses.Error(429, "Too many failed attempts. Try again later."));
         }
 
-        var plugin = Plugin.Instance!;
-        var peer = plugin.GetPeer(peerId);
-        var item = Signing.NormalizeId(itemId);
-        var expected = peer is null || item is null ? null : Signing.ItemKey(plugin.Secrets.ProxySecret, peer.Id, item);
-        if (expected is null || !Signing.SecretEquals(key, expected))
+        if (!valid)
         {
             Guard.Fail(bucket, FailWindow);
             _logger.LogInformation("{Mode} request from {Ip} refused: wrong or missing link key (server {Peer}, item {ItemId})", mode, Ip, Signing.Clean(peerId, 40), Signing.Clean(itemId, 40));

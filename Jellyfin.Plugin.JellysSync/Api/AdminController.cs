@@ -50,7 +50,8 @@ public class AdminController : ControllerBase
                 SkipOwnedTitles = cfg.SkipOwnedTitles,
                 CreateLibraries = cfg.CreateLibraries,
                 AllowHttpPeers = cfg.AllowHttpPeers,
-                LockImportedUsers = cfg.LockImportedUsers
+                LockImportedUsers = cfg.LockImportedUsers,
+                AllowPrivatePeers = cfg.AllowPrivatePeers
             },
             pairingOpenUntilUtc = plugin.PairingOpen ? cfg.PairingOpenUntilUtc : null,
             libraryRoot = plugin.LibraryRoot,
@@ -101,7 +102,13 @@ public class AdminController : ControllerBase
             c.CreateLibraries = dto.CreateLibraries;
             c.AllowHttpPeers = dto.AllowHttpPeers;
             c.LockImportedUsers = dto.LockImportedUsers;
+            c.AllowPrivatePeers = dto.AllowPrivatePeers;
         });
+        if (dto.AllowPrivatePeers && !before.AllowPrivatePeers)
+        {
+            _logger.LogWarning("Linked servers on private networks are now allowed. A link request can then point this server at devices on your LAN or VPN; only accept requests you expect");
+        }
+
         _logger.LogInformation(
             "Settings saved by {Who}: name {Name}, public URL {Url}, proxy address {Proxy}, skip owned {Skip}, create libraries {Create}, allow http {Http}, lock imported users {Lock}",
             Who, dto.ServerName, publicUrl, proxyUrl, dto.SkipOwnedTitles, dto.CreateLibraries, dto.AllowHttpPeers, dto.LockImportedUsers);

@@ -87,17 +87,20 @@ public partial class WatchSync
                 var pulled = Apply(peer, localId, theirs.Records, live: false, index);
 
                 var mine = BuildRecords(peer, localId, index, onlyItem: null);
-                var pushed = 0;
                 foreach (var chunk in mine.Chunk(BatchSize))
                 {
                     var batch = new WatchBatch { User = m.RemoteUserId, As = AsYours, Records = chunk.ToList() };
-                    var r = await _client.SendSignedJsonAsync<WatchApplyResult>(peer.Url, peer.Id, HttpMethod.Post, "/JellysSync/UserData", batch, ct).ConfigureAwait(false);
-                    pushed += r.Applied;
+                    using var resp = await _client.SendSignedAsync(peer.Url, peer.Id, HttpMethod.Post, "/JellysSync/UserData", batch, ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        throw new PeerException((int)resp.StatusCode, $"{peer.Name} refused the watch records ({(int)resp.StatusCode})");
+                    }
                 }
 
+                // The other server doesn't say what it applied (that would let a server probe what the other owns); its own log does.
                 _logger.LogInformation(
-                    "Watch sync {Local} <-> {Remote}@{Peer}: received {In} records ({Applied} applied here, {Unmatched} without a matching title), sent {Out} ({Pushed} applied there), in {Ms} ms",
-                    m.LocalName, m.RemoteName, peer.Name, theirs.Records.Count, pulled.Applied, pulled.Unmatched, mine.Count, pushed, sw.ElapsedMilliseconds);
+                    "Watch sync {Local} <-> {Remote}@{Peer}: received {In} records ({Applied} applied here, {Unmatched} without a matching title), sent {Out}, in {Ms} ms",
+                    m.LocalName, m.RemoteName, peer.Name, theirs.Records.Count, pulled.Applied, pulled.Unmatched, mine.Count, sw.ElapsedMilliseconds);
             }
             catch (PeerException ex) when (ex.Status == 403)
             {
@@ -218,8 +221,13 @@ public partial class WatchSync
                 try
                 {
                     var batch = new WatchBatch { User = group.Key.RemoteUser, As = group.Key.As, Live = true, Records = records };
-                    var r = await _client.SendSignedJsonAsync<WatchApplyResult>(peer.Url, peer.Id, HttpMethod.Post, "/JellysSync/UserData", batch, ct).ConfigureAwait(false);
-                    _logger.LogDebug("Live watch update to {Peer} ({As} user {User}): {Count} titles sent, {Applied} applied, {Unmatched} unmatched", peer.Name, group.Key.As, Signing.Short(group.Key.RemoteUser), records.Count, r.Applied, r.Unmatched);
+                    using var resp = await _client.SendSignedAsync(peer.Url, peer.Id, HttpMethod.Post, "/JellysSync/UserData", batch, ct).ConfigureAwait(false);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        throw new PeerException((int)resp.StatusCode, $"{(int)resp.StatusCode} {resp.ReasonPhrase}");
+                    }
+
+                    _logger.LogDebug("Live watch update to {Peer} ({As} user {User}): {Count} titles sent", peer.Name, group.Key.As, Signing.Short(group.Key.RemoteUser), records.Count);
                 }
                 catch (PeerException ex) when (ex.Status is 403 or 404)
                 {

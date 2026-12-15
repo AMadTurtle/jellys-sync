@@ -50,7 +50,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public string ShowsRoot => Path.Combine(LibraryRoot, "shows");
 
-    public string Version => GetType().Assembly.GetName().Version?.ToString() ?? "0";
+    public string VersionText => GetType().Assembly.GetName().Version?.ToString() ?? "0";
 
     /// <summary>A private copy of the settings, safe to read while other threads change them.</summary>
     public PluginConfiguration Snapshot()
@@ -102,7 +102,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
             Url = c.PublicUrl,
             PublicKey = Secrets.PublicKey,
             Fingerprint = Signing.Fingerprint(Secrets.PublicKey),
-            Version = Version,
+            Version = VersionText,
             Protocol = Signing.ProtocolVersion
         };
     }

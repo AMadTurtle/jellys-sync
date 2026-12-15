@@ -11,20 +11,20 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
 {
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
-        // Redirects are never followed: a linked server can't bounce our signed requests,
-        // or a user's password check, to another address.
+        // Redirects are never followed (a linked server can't bounce our signed requests, or a user's password
+        // check, to another address), and connections to local/internal addresses are refused (NetworkPolicy).
         serviceCollection
             .AddHttpClient(PeerClient.ApiClientName, c =>
             {
                 c.Timeout = TimeSpan.FromSeconds(60);
                 c.MaxResponseContentBufferSize = PeerClient.MaxResponseBytes;
             })
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(NetworkPolicy.CreateHandler);
 
         // Streams can run for hours; the proxy cancels when the app disconnects instead.
         serviceCollection
             .AddHttpClient(PeerClient.StreamClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+            .ConfigurePrimaryHttpMessageHandler(NetworkPolicy.CreateHandler);
 
         serviceCollection.AddSingleton<PeerClient>();
         serviceCollection.AddSingleton<CatalogBuilder>();

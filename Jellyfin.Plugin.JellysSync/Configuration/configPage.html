@@ -55,6 +55,7 @@
     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsSkipOwned"><span>Hide friends' titles I already have</span></label>
     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsCreateLibs"><span>Create the two "linked servers" libraries automatically</span></label>
     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsLockUsers"><span>Keep imported users locked down (re-applied at every sync)</span></label>
+    <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsAllowPrivate"><span>Allow linked servers on private networks (LAN, VPN, Tailscale)</span></label>
     <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="jsAllowHttp"><span>Allow servers without HTTPS (testing only: passwords and titles travel unencrypted)</span></label>
     <button is="emby-button" type="button" id="jsSaveSettings" class="raised button-submit block"><span>Save</span></button>
 </div>
@@ -114,6 +115,8 @@
     }
 
     function toast(msg) {
+        // Messages can include text from another server (its name, its errors): show them as plain text only.
+        msg = String(msg).replace(/[<>]/g, '');
         if (window.Dashboard && Dashboard.alert) { Dashboard.alert(msg); } else { alert(msg); }
     }
 
@@ -133,7 +136,8 @@
             let msg = 'Request failed';
             try {
                 const j = await err.json();
-                msg = j.error || msg;
+                // Errors can quote another server; never let them carry markup into the page.
+                msg = String(j.error || msg).replace(/[<>]/g, '');
             } catch (e) {
                 if (err && err.status) { msg += ' (' + err.status + ')'; }
             }
@@ -223,6 +227,7 @@
         q('#jsCreateLibs').checked = !!state.settings.createLibraries;
         q('#jsAllowHttp').checked = !!state.settings.allowHttpPeers;
         q('#jsLockUsers').checked = state.settings.lockImportedUsers !== false;
+        q('#jsAllowPrivate').checked = !!state.settings.allowPrivatePeers;
         q('#jsRoot').textContent = state.libraryRoot;
         const peers = state.peers.slice().sort((a, b) => (a.state === 'PendingIncoming' ? -1 : 0) - (b.state === 'PendingIncoming' ? -1 : 0));
         q('#jsPeers').innerHTML = peers.length ? peers.map(peerCard).join('') : '<p class="js-note">No linked servers yet.</p>';
@@ -240,7 +245,8 @@
             skipOwnedTitles: q('#jsSkipOwned').checked,
             createLibraries: q('#jsCreateLibs').checked,
             allowHttpPeers: q('#jsAllowHttp').checked,
-            lockImportedUsers: q('#jsLockUsers').checked
+            lockImportedUsers: q('#jsLockUsers').checked,
+            allowPrivatePeers: q('#jsAllowPrivate').checked
         });
         toast('Saved.');
         state = await call('GET', 'State'); render();

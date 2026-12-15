@@ -94,6 +94,9 @@ public class ImportedUser
     public bool Active { get; set; } = true;
 
     public DateTime ImportedUtc { get; set; } = DateTime.UtcNow;
+
+    /// <summary>True when jellys-sync disabled the account (link removed, user unshared). Only those are re-enabled automatically.</summary>
+    public bool DisabledBySync { get; set; }
 }
 
 /// <summary>What a server says about itself at /JellysSync/Identity.</summary>
@@ -201,6 +204,8 @@ public class SettingsDto
     public bool AllowHttpPeers { get; set; }
 
     public bool LockImportedUsers { get; set; } = true;
+
+    public bool AllowPrivatePeers { get; set; }
 }
 
 public class PairingDto

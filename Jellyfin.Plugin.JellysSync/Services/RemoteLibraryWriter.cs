@@ -69,7 +69,8 @@ public class RemoteLibraryWriter
         // either proxies the video (Proxy) or redirects to a fresh 12-hour link on the friend's server (Direct).
         var secret = plugin.Secrets.ProxySecret;
         var route = peer.PlaybackMode == PlaybackMode.Direct ? "Direct" : "Proxy";
-        string UrlFor(string itemId) => $"{proxyBase}/JellysSync/{route}/{peer.Id}/{itemId}?k={Signing.ItemKey(secret, peer.Id, itemId)}";
+        var period = Signing.CurrentLinkPeriod;
+        string UrlFor(string itemId) => $"{proxyBase}/JellysSync/{route}/{peer.Id}/{itemId}?k={Signing.ItemKey(secret, peer.Id, itemId, period)}";
 
         // Ids from the other server end up in file names and URLs: only well-formed GUIDs get through.
         var invalid = 0;

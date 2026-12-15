@@ -30,6 +30,18 @@ public class LibraryEnsurer
         var cfg = plugin.Snapshot();
         Directory.CreateDirectory(plugin.MoviesRoot);
         Directory.CreateDirectory(plugin.ShowsRoot);
+        if (!OperatingSystem.IsWindows())
+        {
+            // The .strm files hold link keys: keep other local accounts out (catalog installs don't run the script).
+            try
+            {
+                File.SetUnixFileMode(plugin.LibraryRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("Couldn't restrict {Root} to mode 750: {Error}", plugin.LibraryRoot, ex.Message);
+            }
+        }
 
         var changed = await EnsureMoviesAsync(cfg.MoviesLibraryName, plugin.MoviesRoot, cfg.CreateLibraries).ConfigureAwait(false);
         changed |= await EnsureShowsAsync(cfg.ShowsLibraryName, plugin.ShowsRoot, cfg.CreateLibraries).ConfigureAwait(false);

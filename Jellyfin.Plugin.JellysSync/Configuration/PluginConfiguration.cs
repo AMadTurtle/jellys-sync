@@ -43,6 +43,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool AllowHttpPeers { get; set; }
 
+    /// <summary>Allow linked servers on private networks (LAN, VPN, Tailscale). Loopback and link-local are never allowed.</summary>
+    public bool AllowPrivatePeers { get; set; }
+
     /// <summary>Link requests from new servers are only accepted until this time. Closed by default.</summary>
     public DateTime? PairingOpenUntilUtc { get; set; }
 

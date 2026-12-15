@@ -103,11 +103,30 @@ public static partial class Signing
     public static byte[] StreamTokenData(string issuerId, string servingServerId, Guid itemId, long expiresUnix)
         => Encoding.UTF8.GetBytes($"jellys-sync-stream/{ProtocolVersion}\n{issuerId}\n{servingServerId}\n{itemId:N}\n{expiresUnix}");
 
-    /// <summary>Per-item key in .strm links (Proxy and Direct mode). Leaking one link exposes only that title.</summary>
-    public static string ItemKey(string proxySecret, string peerId, string itemId)
+    /// <summary>Link keys change every this many days; the previous period's keys are still accepted.</summary>
+    public const int LinkKeyPeriodDays = 30;
+
+    /// <summary>The current link-key period (days since 1970 / 30).</summary>
+    public static long CurrentLinkPeriod => DateTimeOffset.UtcNow.ToUnixTimeSeconds() / 86400 / LinkKeyPeriodDays;
+
+    /// <summary>
+    /// Per-item key in .strm links (Proxy and Direct mode). Leaking one link exposes only that title, and only until
+    /// the key ages out: keys change every 30 days and are accepted for one more period, so any key stops working
+    /// within 60 days. Syncs rewrite the links, so playback never sees a gap.
+    /// </summary>
+    public static string ItemKey(string proxySecret, string peerId, string itemId, long period)
     {
         using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(proxySecret));
-        return ToBase64Url(hmac.ComputeHash(Encoding.UTF8.GetBytes($"item\n{peerId}\n{itemId}")));
+        return ToBase64Url(hmac.ComputeHash(Encoding.UTF8.GetBytes($"item\n{period}\n{peerId}\n{itemId}")));
+    }
+
+    /// <summary>True if <paramref name="key"/> is this item's key for the current or previous period.</summary>
+    public static bool IsValidItemKey(string proxySecret, string peerId, string itemId, string? key)
+    {
+        var period = CurrentLinkPeriod;
+        var current = SecretEquals(key, ItemKey(proxySecret, peerId, itemId, period));
+        var previous = SecretEquals(key, ItemKey(proxySecret, peerId, itemId, period - 1));
+        return current | previous;
     }
 
     /// <summary>Checks an incoming request's signature headers. Returns null if fine, else the reason.</summary>
