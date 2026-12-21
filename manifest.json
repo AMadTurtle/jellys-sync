@@ -3,6 +3,14 @@
     "guid": "81ce1ec2-dc5a-477d-87d4-62a87131de3f",
     "versions": [
       {
+        "version": "1.5.0.0",
+        "changelog": "vulnerability fixes. A linked server can no longer write into or delete another linked server's titles (folders carry the full server id). Request bodies are capped while reading. Installer uses a private temp folder. NAT64/6to4 addresses can't reach internal networks. Data from linked servers is cleaned for metadata files. Dependency audit in every build.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/AMadTurtle/jellys-sync/releases/download/v1.5.0.0/jellys-sync_1.5.0.0.zip",
+        "checksum": "ef0ea80e268c1242aa7b15004915cf4d",
+        "timestamp": "2026-12-21T15:30:48Z"
+      },
+      {
         "version": "1.4.0.0",
         "changelog": "security review. Removing, blocking or unsharing now disables imported accounts and signs them out. A valid linked server can't be locked out by strangers' failed requests. A pending link request can't be taken over. No connections to local or internal addresses. Link keys rotate every 30 days. Watch-sync replies no longer reveal what you own. Imported users are limited to 3 sessions. Release workflow pinned.",
         "targetAbi": "12.4.0.0",
