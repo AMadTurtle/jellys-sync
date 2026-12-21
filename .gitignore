@@ -6,3 +6,5 @@ dist/
 .vs/
 .idea/
 notes.md
+build.log
+audit.txt

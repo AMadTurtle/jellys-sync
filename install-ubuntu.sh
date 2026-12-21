@@ -55,6 +55,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Private scratch folder: running as root, fixed names in /tmp could be pre-created as links by another
+# local account and make this script overwrite files of its choosing.
+WORK=$(mktemp -d /tmp/jellys-sync.XXXXXXXX)
+trap 'rm -rf "$WORK"' EXIT
+
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 ok()   { printf '    \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '    \033[33m!\033[0m %s\n' "$*"; }
@@ -105,8 +110,8 @@ if [[ -z "$DOTNET" ]]; then
   warn "None found; installing the .NET $SDK_CHANNEL SDK into $DOTNET_DIR (only used for building)"
   apt-get install -y -qq curl ca-certificates libicu-dev >/dev/null || true
   mkdir -p "$DOTNET_DIR"
-  curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
-  bash /tmp/dotnet-install.sh --channel "$SDK_CHANNEL" --install-dir "$DOTNET_DIR" >/dev/null
+  curl -fsSL --proto '=https' --tlsv1.2 https://dot.net/v1/dotnet-install.sh -o "$WORK/dotnet-install.sh"
+  bash "$WORK/dotnet-install.sh" --channel "$SDK_CHANNEL" --install-dir "$DOTNET_DIR" >/dev/null
   DOTNET="$DOTNET_DIR/dotnet"
 fi
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
@@ -116,9 +121,10 @@ ok "Using $DOTNET ($("$DOTNET" --version))"
 step "Building jellys-sync $VERSION"
 rm -rf "$SRC_DIR/dist"
 if ! "$DOTNET" publish "$PROJECT/$PROJECT.csproj" -c Release -o "$SRC_DIR/dist" \
-      -p:JellyfinVersion="$JELLYFIN_VERSION" -p:JellyfinTfm="$TFM" -nologo -v quiet > /tmp/jellys-sync-build.log 2>&1; then
-  grep -E "error|Error" /tmp/jellys-sync-build.log | sort -u | head -30 >&2 || true
-  die "Build failed. Full output: /tmp/jellys-sync-build.log"
+      -p:JellyfinVersion="$JELLYFIN_VERSION" -p:JellyfinTfm="$TFM" -nologo -v quiet > "$WORK/build.log" 2>&1; then
+  cp "$WORK/build.log" "$SRC_DIR/build.log"
+  grep -E "error|Error" "$SRC_DIR/build.log" | sort -u | head -30 >&2 || true
+  die "Build failed. Full output: $SRC_DIR/build.log"
 fi
 [[ -f "$SRC_DIR/dist/$PROJECT.dll" ]] || die "Build produced no $PROJECT.dll"
 ok "Built dist/$PROJECT.dll"

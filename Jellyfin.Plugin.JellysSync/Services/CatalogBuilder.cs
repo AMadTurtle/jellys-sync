@@ -31,7 +31,8 @@ public class CatalogBuilder
             return false;
         }
 
-        return path.StartsWith(libraryRoot, StringComparison.Ordinal)
+        return path == libraryRoot
+               || path.StartsWith(libraryRoot.TrimEnd('/') + "/", StringComparison.Ordinal)
                || path.EndsWith(".strm", StringComparison.OrdinalIgnoreCase);
     }
 

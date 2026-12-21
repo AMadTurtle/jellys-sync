@@ -132,6 +132,7 @@ public class SyncPeersTask : IScheduledTask
             return false;
         }
 
+        catalog.Items = (catalog.Items ?? new List<CatalogItem>()).Where(i => i is not null).ToList();
         if (peer.State == PeerState.PendingOutgoing)
         {
             _logger.LogInformation("{Name} has accepted our link request", peer.Name);

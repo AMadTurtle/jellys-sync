@@ -278,6 +278,11 @@ public class PeerController : ControllerBase
         }
 
         var batch = Responses.Parse<WatchBatch>(Responses.LastBody(HttpContext));
+        if (batch is not null)
+        {
+            batch.Records = (batch.Records ?? new List<WatchRecord>()).Where(r => r is not null).ToList();
+        }
+
         if (batch is null || batch.Records.Count > WatchSync.BatchSize)
         {
             return Responses.Error(400, $"Send between 0 and {WatchSync.BatchSize} records per request.");

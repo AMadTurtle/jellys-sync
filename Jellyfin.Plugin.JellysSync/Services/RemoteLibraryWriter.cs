@@ -92,6 +92,14 @@ public class RemoteLibraryWriter
             i.SeriesName = Signing.Clean(i.SeriesName, 200);
             i.Overview = Signing.Clean(i.Overview, 5000);
             i.SeriesOverview = Signing.Clean(i.SeriesOverview, 5000);
+            i.OfficialRating = Signing.Clean(i.OfficialRating, 20);
+            i.PremiereDate = DateTime.TryParseExact(i.PremiereDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _) ? i.PremiereDate : null;
+            i.Year = i.Year is >= 1800 and <= 3000 ? i.Year : null;
+            i.SeriesYear = i.SeriesYear is >= 1800 and <= 3000 ? i.SeriesYear : null;
+            i.RunTimeTicks = i.RunTimeTicks is > 0 and < 10L * 24 * 3600 * TimeSpan.TicksPerSecond ? i.RunTimeTicks : null;
+            i.Genres = i.Genres?.Where(g => g is not null).Select(g => Signing.Clean(g, 50)).Where(g => g.Length > 0).Distinct().Take(20).ToList();
+            i.ProviderIds = CleanIds(i.ProviderIds);
+            i.SeriesProviderIds = CleanIds(i.SeriesProviderIds);
             return true;
         }).ToList();
         if (invalid > 0)
@@ -99,8 +107,9 @@ public class RemoteLibraryWriter
             _logger.LogWarning("{Peer} sent {Count} malformed catalog entries; they were ignored", peer.Name, invalid);
         }
 
-        var moviesDir = PeerDir(plugin.MoviesRoot, peer);
-        var showsDir = PeerDir(plugin.ShowsRoot, peer);
+        var allPeerIds = cfg.Peers.Select(p => p.Id).ToList();
+        var moviesDir = PeerDir(plugin.MoviesRoot, peer, allPeerIds);
+        var showsDir = PeerDir(plugin.ShowsRoot, peer, allPeerIds);
         _logger.LogDebug("Writing {Count} items from {Peer} ({Mode} mode) into {Movies} and {Shows}", items.Count, peer.Name, peer.PlaybackMode, moviesDir, showsDir);
 
         var keepFiles = new HashSet<string>(StringComparer.Ordinal);
@@ -194,7 +203,7 @@ public class RemoteLibraryWriter
     public bool RemovePeer(string peerId)
     {
         var plugin = Plugin.Instance!;
-        var suffix = $"[{Signing.Short(peerId)}]";
+        var others = plugin.Snapshot().Peers.Select(p => p.Id).Where(id => id != peerId).ToList();
         var removed = false;
         foreach (var root in new[] { plugin.MoviesRoot, plugin.ShowsRoot })
         {
@@ -203,7 +212,7 @@ public class RemoteLibraryWriter
                 continue;
             }
 
-            foreach (var dir in Directory.EnumerateDirectories(root).Where(d => d.EndsWith(suffix, StringComparison.Ordinal)).ToList())
+            foreach (var dir in Directory.EnumerateDirectories(root).Where(d => BelongsTo(d, peerId, others)).ToList())
             {
                 _logger.LogInformation("Removing titles imported from linked server {Peer}: {Dir}", peerId, dir);
                 Directory.Delete(dir, true);
@@ -218,7 +227,8 @@ public class RemoteLibraryWriter
     public bool RemoveOrphans(IEnumerable<string> peerIds)
     {
         var plugin = Plugin.Instance!;
-        var keep = peerIds.Select(id => $"[{Signing.Short(id)}]").ToList();
+        var keepIds = peerIds.ToList();
+        var allIds = plugin.Snapshot().Peers.Select(p => p.Id).ToList();
         var removed = false;
         foreach (var root in new[] { plugin.MoviesRoot, plugin.ShowsRoot })
         {
@@ -229,7 +239,7 @@ public class RemoteLibraryWriter
 
             foreach (var dir in Directory.EnumerateDirectories(root))
             {
-                if (!keep.Any(k => dir.EndsWith(k, StringComparison.Ordinal)))
+                if (!keepIds.Any(id => BelongsTo(dir, id, allIds.Where(o => o != id))))
                 {
                     _logger.LogInformation("Removing folder of a server that is no longer linked: {Dir}", dir);
                     Directory.Delete(dir, true);
@@ -259,15 +269,54 @@ public class RemoteLibraryWriter
         return s.Length == 0 || s == "." || s == ".." ? "Untitled" : s;
     }
 
-    private static string PeerDir(string root, PeerServer peer)
+    /// <summary>
+    /// A linked server's folder: "&lt;Name&gt; [&lt;full 32-character id&gt;]". Before 1.5 only the first 8 characters were
+    /// used; since a server picks its own id, a hostile one could copy a friend's first 8 and write into, or clean up,
+    /// that friend's folder. An old folder is renamed here, but only if no other linked server shares its short id.
+    /// </summary>
+    private string PeerDir(string root, PeerServer peer, IReadOnlyCollection<string> allPeerIds)
     {
         Directory.CreateDirectory(root);
-        var suffix = $"[{Signing.Short(peer.Id)}]";
-        var existing = Directory.EnumerateDirectories(root).FirstOrDefault(d => d.EndsWith(suffix, StringComparison.Ordinal));
-        var dir = existing ?? Path.Combine(root, $"{Sanitize(peer.Name)} {suffix}");
+        var dirs = Directory.EnumerateDirectories(root).ToList();
+        var current = dirs.FirstOrDefault(d => d.EndsWith($"[{peer.Id}]", StringComparison.Ordinal));
+        if (current is not null)
+        {
+            return current;
+        }
+
+        var dir = Path.Combine(root, $"{Sanitize(peer.Name)} [{peer.Id}]");
+        var legacy = dirs.FirstOrDefault(d => BelongsTo(d, peer.Id, allPeerIds.Where(id => id != peer.Id)) && !d.EndsWith($"[{peer.Id}]", StringComparison.Ordinal));
+        if (legacy is not null)
+        {
+            Directory.Move(legacy, dir);
+            _logger.LogInformation("Renamed {Old} to {New} (folders now carry the full server id)", legacy, dir);
+            return dir;
+        }
+
         Directory.CreateDirectory(dir);
         return dir;
     }
+
+    /// <summary>
+    /// True if a top-level folder belongs to this server: its full id, or the pre-1.5 short id when no other
+    /// linked server shares those first 8 characters.
+    /// </summary>
+    private static bool BelongsTo(string dir, string peerId, IEnumerable<string> otherPeerIds)
+    {
+        if (dir.EndsWith($"[{peerId}]", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var shortId = Signing.Short(peerId);
+        return dir.EndsWith($"[{shortId}]", StringComparison.Ordinal) && !otherPeerIds.Any(o => Signing.Short(o) == shortId);
+    }
+
+    /// <summary>At most 10 provider ids with plain keys and cleaned values.</summary>
+    private static Dictionary<string, string>? CleanIds(Dictionary<string, string>? ids)
+        => ids?.Where(kv => kv.Key is { Length: > 0 and <= 20 } && kv.Key.All(char.IsAsciiLetterOrDigit) && kv.Value is not null)
+            .Take(10)
+            .ToDictionary(kv => kv.Key, kv => Signing.Clean(kv.Value, 100));
 
     private static string UniqueDir(Dictionary<string, string> owners, string dir, string ownerId)
     {

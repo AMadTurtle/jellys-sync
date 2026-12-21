@@ -45,6 +45,15 @@ public static class NetworkPolicy
             }
 
             var b = address.GetAddressBytes();
+
+            // NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and 6to4 (2002::/16) carry an IPv4 address inside: judge that one,
+            // or 64:ff9b::a9fe:a9fe would reach 169.254.169.254.
+            if ((b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) || (b[0] == 0x20 && b[1] == 0x02))
+            {
+                var embedded = b[0] == 0x20 ? new[] { b[2], b[3], b[4], b[5] } : new[] { b[12], b[13], b[14], b[15] };
+                return IsAllowed(new IPAddress(embedded), allowPrivate);
+            }
+
             var uniqueLocal = (b[0] & 0xFE) == 0xFC;
             return allowPrivate || !uniqueLocal;
         }

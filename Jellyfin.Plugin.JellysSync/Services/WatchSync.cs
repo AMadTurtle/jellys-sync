@@ -84,6 +84,7 @@ public partial class WatchSync
             try
             {
                 var theirs = await _client.SendSignedJsonAsync<WatchBatch>(peer.Url, peer.Id, HttpMethod.Get, $"/JellysSync/UserData?user={m.RemoteUserId}&as={AsYours}", null, ct).ConfigureAwait(false);
+                theirs.Records = (theirs.Records ?? new List<WatchRecord>()).Where(r => r is not null).Take(BatchSize * 50).ToList();
                 var pulled = Apply(peer, localId, theirs.Records, live: false, index);
 
                 var mine = BuildRecords(peer, localId, index, onlyItem: null);

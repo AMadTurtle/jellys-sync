@@ -196,15 +196,28 @@ public static partial class Signing
             return string.Empty;
         }
 
+        // Control characters become spaces; characters XML can't hold (unpaired surrogates, U+FFFE/U+FFFF) are dropped,
+        // since this text ends up in .nfo files, file names, logs and headers.
         var sb = new StringBuilder(Math.Min(text.Length, maxLength));
-        foreach (var c in text)
+        for (var i = 0; i < text.Length && sb.Length < maxLength; i++)
         {
-            if (sb.Length >= maxLength)
+            var c = text[i];
+            if (char.IsHighSurrogate(c) && i + 1 < text.Length && char.IsLowSurrogate(text[i + 1]))
             {
-                break;
+                sb.Append(c).Append(text[++i]);
             }
-
-            sb.Append(char.IsControl(c) ? ' ' : c);
+            else if (char.IsSurrogate(c))
+            {
+                continue;
+            }
+            else if (char.IsControl(c))
+            {
+                sb.Append(' ');
+            }
+            else if (System.Xml.XmlConvert.IsXmlChar(c))
+            {
+                sb.Append(c);
+            }
         }
 
         return sb.ToString().Trim();

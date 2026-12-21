@@ -439,7 +439,7 @@ public class AdminController : ControllerBase
     {
         var root = Plugin.Instance!.LibraryRoot;
         return _libraryManager.GetVirtualFolders()
-            .Where(f => includeLinked || !(f.Locations ?? Array.Empty<string>()).Any(l => Path.GetFullPath(l).StartsWith(root, StringComparison.Ordinal)))
+            .Where(f => includeLinked || !(f.Locations ?? Array.Empty<string>()).Any(l => Path.GetFullPath(l) == root || Path.GetFullPath(l).StartsWith(root.TrimEnd('/') + "/", StringComparison.Ordinal)))
             .Select(f => new SharedUser { Id = Signing.NormalizeId(f.ItemId) ?? string.Empty, Name = f.Name })
             .Where(f => f.Id.Length > 0)
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)

@@ -57,7 +57,7 @@ Options: `--no-debug-log`, `--no-restart`, `--jellyfin-version 12.4.0`, `--unins
 safe to re-run for updates.
 
 Manual build: `dotnet publish Jellyfin.Plugin.JellysSync -c Release -o dist -p:JellyfinVersion=12.4.0 -p:JellyfinTfm=net10.0`,
-then copy `dist/Jellyfin.Plugin.JellysSync.dll` into `/var/lib/jellyfin/plugins/jellys-sync_1.4.0.0/` and restart Jellyfin.
+then copy `dist/Jellyfin.Plugin.JellysSync.dll` into `/var/lib/jellyfin/plugins/jellys-sync_1.5.0.0/` and restart Jellyfin.
 
 **Upgrading from 1.0.** Re-run the installer, and ask your friend to do the same: 1.1 servers only talk to other 1.1
 servers. Your identity and links are kept. On first start, the private key moves from the plugin settings into the
@@ -88,7 +88,7 @@ Nothing is shared until you tick it. Untick something and it disappears from the
 | Identity | On first start, each server makes an ECDSA P-256 key pair. The fingerprint is a short hash of the public key. |
 | Server-to-server calls | Each call is signed. The signature covers the method, path, body, time, a one-time nonce and the receiving server's id. The other server checks it against the key it stored when you linked. It rejects replays, requests meant for another server, and clocks more than 5 minutes off. |
 | Shows library | Jellyfin treats each folder directly inside a TV library path as a series. So each friend's folder (`…/shows/<Friend [id]>`) is added as its own path of *Shows from linked servers*, and jellys-sync adds and removes these paths as friends link and unlink. |
-| Titles | Your friend's server sends a list of its shared movies and episodes (names, years, plot, TMDb/IMDb/TVDb ids, season/episode numbers). Yours writes one `.strm` file per title, plus `.nfo` metadata and posters, under `/var/lib/jellyfin/jellys-sync/{movies,shows}/<Friend [id]>/`, then scans those libraries. |
+| Titles | Your friend's server sends a list of its shared movies and episodes (names, years, plot, TMDb/IMDb/TVDb ids, season/episode numbers). Yours writes one `.strm` file per title, plus `.nfo` metadata and posters, under `/var/lib/jellyfin/jellys-sync/{movies,shows}/<Friend [full server id]>/`, then scans those libraries. |
 | Already owned | Titles you already have (matched by TMDb/IMDb/TVDb id; for episodes, the series id plus season and episode number) are skipped. You can turn this off. |
 | Proxy mode | A `.strm` file holds `https://your-server/JellysSync/Proxy/<server>/<item>?k=<key for this title>`. Your server makes a fresh signed link and passes the video through, including seeking. |
 | Direct mode | A `.strm` file holds `https://your-server/JellysSync/Direct/<server>/<item>?k=<key for this title>`. Your server answers with a redirect to a newly signed link on the friend's server, valid for 12 hours. Signed links are never written to disk. |
@@ -110,16 +110,25 @@ What jellys-sync protects against, and how:
 | Strangers sending link requests | Pairing is closed unless you open it, for 1–60 minutes. At most 5 requests can wait at once. Each address gets 10 failed pairing attempts per hour. |
 | Captured or replayed requests | Signatures cover a one-time nonce and the receiving server's id, so a captured request can't be replayed or sent to another server. Redirects are never followed. |
 | Leaked playback links | No long-lived tokens are stored. Each `.strm` link has its own key, so a leaked link exposes one title only. Keys rotate every 30 days on their own, and the previous period's keys are still accepted, so any saved link dies within 60 days and playback never pauses. **Rotate link keys** cancels all of them at once. Direct links expire after 12 hours. Each address gets 20 bad link keys per 15 minutes. |
-| Your server calling internal addresses | Connections to linked servers are checked at connect time, after DNS, so a name that later points elsewhere is caught too. Loopback and link-local addresses (including cloud metadata services) are never allowed. Private networks (LAN, VPN, Tailscale) are only allowed if you tick *Allow linked servers on private networks*. |
+| Your server calling internal addresses | Connections to linked servers are checked at connect time, after DNS, so a name that later points elsewhere is caught too. IPv6 addresses that carry an IPv4 address (NAT64, 6to4) are judged by that address. Loopback and link-local addresses (including cloud metadata services) are never allowed. Private networks (LAN, VPN, Tailscale) are only allowed if you tick *Allow linked servers on private networks*. |
 | Theft of the server's identity | The private key is kept in `<data>/jellys-sync-secrets/identity.json` (owner only), not in the plugin settings, which Jellyfin's API returns to admins. |
 | An imported user doing too much | Imported users are never admins and are hidden from the login screen. They can't download, delete, manage collections or subtitles, or control other sessions. They have at most 3 sessions at once and only see the libraries you tick. This is re-applied at every sync (*Keep imported users locked down*). |
 | An imported user who should no longer have access | When their home server stops sharing them, or you block or remove that server, the account is disabled and signed out everywhere (not just refused at the next sign-in). It's re-enabled if they're shared again, unless you disabled it yourself. |
 | Password guessing through your server | 5 failed sign-ins in 15 minutes lock an imported account without contacting its home server, on top of Jellyfin's own lockout. Passwords are only sent over HTTPS. |
 | Watch history | Watch data only moves for user pairs that exist on both sides, so for users you chose to share. Only titles shared between the two servers are included, and each server checks the pairing and its own *Sync watch data* setting for every request. The reply to incoming records doesn't say what matched, so a server can't probe which titles you own. |
 | Sharing too much | Nothing is shared until you tick it. Administrators and disabled users can never be shared, and this is re-checked every time a friend asks. Titles from linked servers are never shared onward. |
-| A malicious or broken linked server | Ids must be well-formed and names are cleaned before they reach file names, logs or headers. Catalogs are capped at 256 MB and 200,000 titles. Posters are capped at 20 MB and must be images (no SVG). The proxy passes only video and audio content types, plus `nosniff`. |
+| A linked server interfering with another | Each linked server's titles live in a folder named with its full 32-character id. A server picks its own id, so with only a short prefix (before 1.5) a hostile one could match a friend's and write into or clean up that friend's folder. |
+| Large requests from the internet | Request bodies are capped at 1 MB while they're read, so a body with no stated size can't be buffered whole into memory first. |
+| A malicious or broken linked server | Ids must be well-formed. Names and every field written to metadata files are cleaned (control characters, characters XML can't hold, lengths, dates, years, genre and id counts) before they reach file names, `.nfo` files, logs or headers, and empty or missing lists are treated as empty. Catalogs are capped at 256 MB and 200,000 titles. Posters are capped at 20 MB and must be images (no SVG). The proxy passes only video and audio content types, plus `nosniff`. |
 | Repeated failed requests from one address | Signature failures, bad stream links and bad pairing attempts are counted per address. Past the limit, that address gets 429 for a while, but correctly signed requests and valid links still get through. Behind a reverse proxy everyone can share one address, so strangers' failures can't lock out your friend. |
-| A tampered release | The release workflow uses GitHub Actions pinned to exact commits, gives its token only the permissions it needs, and attaches a SHA-256 checksum to each release. |
+| A tampered release | The release workflow uses GitHub Actions pinned to exact commits, gives its token only the permissions it needs, and attaches a SHA-256 checksum to each release. Every push also lists any NuGet packages with known vulnerabilities in the run summary. |
+| The installer on a shared machine | It works in a private temporary folder (`mktemp`), so another local account can't plant links in `/tmp` for it to overwrite as root, and it downloads the .NET installer over HTTPS only. |
+
+Known limits (low risk, not changed):
+- Replay protection is kept in memory, so a request captured in the last 5 minutes could be replayed right after a
+  Jellyfin restart. Capturing one requires breaking HTTPS.
+- A linked server can set watch state for a shared user on your own copy of a title it shares, matched by
+  TMDb/IMDb/TVDb id, even if that copy is in a library you don't share. It can't see the result.
 
 Trust that remains: a linked server's admin controls the users they share with you. They can reset one of those
 users' passwords and sign in here as that user, with the access you gave imported users. Choose that access to match
@@ -177,7 +186,7 @@ makes to the browser console, tagged `[jellys-sync]`.
 - **Titles appear but won't play (Proxy).** Your apps and your server must both reach the proxy address. If hairpin NAT is a problem, set *Proxy address* to a LAN address such as `http://192.168.1.10:8096`; apps outside your network then won't work in Proxy mode.
 - **Titles won't play (Direct).** The app must reach your server (for the redirect) and the friend's server (for the video).
 - **An imported user can't sign in.** The debug log shows the home server's answer. Common causes: the password is wrong there, that account doesn't allow remote access, or the server is unreachable.
-- **Build errors mentioning `TaskTriggerInfoType`, `Jellyfin.Database.Implementations.Entities` or `GetUsers`.** These are the spots where Jellyfin's plugin API has moved between versions. They're written for 12.x and 10.11.9+. Send me the build log and I'll adjust them.
+- **Build errors mentioning `TaskTriggerInfoType`, `Jellyfin.Database.Implementations.Entities` or `GetUsers`.** These are the spots where Jellyfin's plugin API has moved between versions. They're written for 12.x and 10.11.9+. The script saves the build log as `build.log` next to it; send me that and I'll adjust them.
 
 ## Releasing a new version
 
@@ -194,6 +203,14 @@ If the build fails, the workflow log on the *Actions* tab shows the compiler err
 Each release goes up by 0.1. The version is set once, in `AssemblyVersion` in the `.csproj` (the installer reads it
 from there), and is mirrored in `build.yaml`.
 
+- **1.5**: vulnerability fixes:
+  - a linked server can no longer write into or delete another linked server's titles: folders now carry the full server id, and existing folders are renamed automatically
+  - request bodies are capped while they're read, so large anonymous requests can't fill memory
+  - the installer uses a private temporary folder, closing a local root exploit through `/tmp`
+  - NAT64 and 6to4 IPv6 addresses are checked by the IPv4 address inside them
+  - every field from a linked server is cleaned before it reaches metadata files, and empty lists can no longer break a sync
+  - a folder whose name merely starts with `jellys-sync` is no longer mistaken for linked titles
+  - every build lists NuGet packages with known vulnerabilities
 - **1.4**: security review. Changes:
   - removing, blocking or unsharing now disables imported accounts and signs them out
   - correctly signed requests aren't caught by rate limits meant for strangers

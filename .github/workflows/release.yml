@@ -59,10 +59,29 @@ jobs:
           fi
 
       - name: Set up .NET
-        if: steps.v.outputs.exists == 'false'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"
+
+      # Every push: list NuGet packages with known vulnerabilities (direct and transitive) in the run summary.
+      # jellys-sync ships only its own DLL; Jellyfin's packages are compile-time references (ExcludeAssets=runtime),
+      # so a finding there is fixed by updating Jellyfin, not this plugin. Findings warn instead of blocking releases.
+      - name: Audit dependencies
+        env:
+          JELLYFIN_VERSION: ${{ steps.v.outputs.jellyfin }}
+        run: |
+          PROJ=Jellyfin.Plugin.JellysSync/Jellyfin.Plugin.JellysSync.csproj
+          dotnet restore "$PROJ" -p:JellyfinVersion="$JELLYFIN_VERSION" -p:JellyfinTfm=net10.0 -p:NuGetAudit=true -p:NuGetAuditMode=all
+          dotnet list "$PROJ" package --vulnerable --include-transitive | tee audit.txt
+          {
+            echo "## Dependency audit (Jellyfin $JELLYFIN_VERSION)"
+            echo '```'
+            cat audit.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if grep -qiE "has the following vulnerable packages" audit.txt; then
+            echo "::warning::Vulnerable NuGet packages found; see the run summary"
+          fi
 
       - name: Build
         if: steps.v.outputs.exists == 'false'

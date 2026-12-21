@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Jellyfin.Plugin.JellysSync.Models;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
 
 namespace Jellyfin.Plugin.JellysSync.Api;
@@ -25,6 +26,10 @@ internal static class Responses
     public static byte[] LastBody(HttpContext context)
         => context.Items.TryGetValue(BodyKey, out var b) && b is byte[] bytes ? bytes : Array.Empty<byte>();
 
+    /// <summary>
+    /// Reads at most 1 MB. A body without a Content-Length (chunked) is cut off as soon as it passes the limit,
+    /// instead of being buffered whole first, so anonymous callers can't make the server hold large bodies in memory.
+    /// </summary>
     public static async Task<byte[]> ReadBodyAsync(HttpRequest request, CancellationToken ct)
     {
         if (request.ContentLength > MaxBodyBytes)
@@ -32,11 +37,24 @@ internal static class Responses
             throw new InvalidDataException("Request body too large.");
         }
 
-        using var ms = new MemoryStream();
-        await request.Body.CopyToAsync(ms, ct).ConfigureAwait(false);
-        if (ms.Length > MaxBodyBytes)
+        // Let Kestrel enforce the limit too, before anything reaches us.
+        var sizeFeature = request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+        if (sizeFeature is { IsReadOnly: false })
         {
-            throw new InvalidDataException("Request body too large.");
+            sizeFeature.MaxRequestBodySize = MaxBodyBytes;
+        }
+
+        using var ms = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        int read;
+        while ((read = await request.Body.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (ms.Length + read > MaxBodyBytes)
+            {
+                throw new InvalidDataException("Request body too large.");
+            }
+
+            ms.Write(buffer, 0, read);
         }
 
         return ms.ToArray();

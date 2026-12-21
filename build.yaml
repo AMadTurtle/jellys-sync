@@ -2,7 +2,7 @@
 name: "jellys-sync"
 guid: "81ce1ec2-dc5a-477d-87d4-62a87131de3f"
 # Mirrors <AssemblyVersion> in the .csproj. Each release goes up by 0.1.
-version: "1.4.0.0"
+version: "1.5.0.0"
 targetAbi: "12.4.0.0"
 framework: "net10.0"
 overview: "Link Jellyfin servers with friends: shared libraries and user accounts"
@@ -15,6 +15,10 @@ owner: "AMadTurtle"
 artifacts:
   - "Jellyfin.Plugin.JellysSync.dll"
 changelog: >
+  1.5: vulnerability fixes. A linked server can no longer write into or delete another linked server's
+  titles (folders carry the full server id). Request bodies are capped while reading. Installer uses a
+  private temp folder. NAT64/6to4 addresses can't reach internal networks. Data from linked servers is
+  cleaned for metadata files. Dependency audit in every build.
   1.4: security review. Removing, blocking or unsharing now disables imported accounts and signs them out.
   A valid linked server can't be locked out by strangers' failed requests. A pending link request can't be
   taken over. No connections to local or internal addresses. Link keys rotate every 30 days. Watch-sync

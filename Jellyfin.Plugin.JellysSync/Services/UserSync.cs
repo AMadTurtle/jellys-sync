@@ -151,7 +151,7 @@ public partial class UserSync
 
         var remote = await _client.SendSignedJsonAsync<UsersResponse>(peer.Url, peer.Id, HttpMethod.Get, "/JellysSync/Users", null, ct).ConfigureAwait(false);
         var shared = new List<SharedUser>();
-        foreach (var ru in remote.Users)
+        foreach (var ru in (remote.Users ?? new List<SharedUser>()).Where(u => u is not null))
         {
             var id = Signing.NormalizeId(ru.Id);
             var name = Signing.Clean(ru.Name, 64);
